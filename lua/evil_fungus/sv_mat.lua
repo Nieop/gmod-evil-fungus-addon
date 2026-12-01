@@ -451,12 +451,41 @@ local function Surface(start, normal, reach)
 	return tr.HitPos, tr.HitNormal
 end
 
--- Folds quiet strands into one patch that stands in for them in everything the mat works out. The same
--- goes one level up: a straight run of patches folds into one run, with the patches asleep inside it.
--- With keep, the strands themselves are only put to sleep: the client goes on drawing them exactly as they
--- were, and the patch standing in for them is hidden. Without it they're gone for good and the client gets
--- the patch instead.
-function Mat:Fold(list, cell, now, keep)
+-- The pieces a group of strands is actually joined into, by its own edges. A fold may only contract one of
+-- them: the patch it leaves carries the union of every member's outside links, so folding two unjoined
+-- clumps puts a junction in the mat's graph where the ground has a break, and body, flow and the goal's
+-- distance field all read that graph until something near wakes the strands and the real edges come back.
+local function Components(list)
+	local inside, seen, parts = {}, {}, {}
+	for _, node in ipairs(list) do inside[node] = true end
+	for _, node in ipairs(list) do
+		if not seen[node] then
+			local part, stack = {}, { node }
+			seen[node] = true
+			while #stack > 0 do
+				local n = stack[#stack]
+				stack[#stack] = nil
+				part[#part + 1] = n
+				for _, e in ipairs(n.edges) do
+					local other = e.a == n and e.b or e.a
+					if inside[other] and not seen[other] then
+						seen[other] = true
+						stack[#stack + 1] = other
+					end
+				end
+			end
+			parts[#parts + 1] = part
+		end
+	end
+	return parts
+end
+
+-- Folds one joined piece of quiet strands into a patch that stands in for it in everything the mat works
+-- out. The same goes one level up: a joined stretch of patches folds into one run, with the patches asleep
+-- inside it. With keep, the strands themselves are only put to sleep: the client goes on drawing them
+-- exactly as they were, and the patch standing in for them is hidden. Without it they're gone for good and
+-- the client gets the patch instead.
+local function FoldOne(self, list, cell, now, keep)
 	local inside, m, cx, cy, cz, nx, ny, nz = {}, 0, 0, 0, 0, 0, 0, 0
 	for _, node in ipairs(list) do
 		inside[node] = true
@@ -523,6 +552,19 @@ function Mat:Fold(list, cell, now, keep)
 		if not other.dead then self:Link(felt, other, now, D) end
 	end
 	return felt
+end
+
+-- Folds only what a group can stand in for whole: the piece its strands are actually joined into. A group
+-- that has come apart folds its biggest piece and leaves the rest as strands, so a patch never bridges a
+-- break; the remainder forms its own group on a later pass.
+function Mat:Fold(list, cell, now, keep)
+	if #list == 0 then return end
+	local parts = Components(list)
+	local big = parts[1]
+	for i = 2, #parts do
+		if #parts[i] > #big then big = parts[i] end
+	end
+	return FoldOne(self, big, cell, now, keep)
 end
 
 -- What actually holds a strand's share of the body: the strand itself, or the patch it's asleep under.

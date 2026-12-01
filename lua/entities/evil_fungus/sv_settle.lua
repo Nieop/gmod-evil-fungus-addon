@@ -142,11 +142,15 @@ local function GridKey(bucket, c)
 	return ((c[1] + 512) * 1048576 + (c[2] + 512) * 1024 + (c[3] + 512)) * 8 + bucket
 end
 
-local function Lined(a, b)
-	return a.normal:Dot(b.normal) > RUN_FACING and math.abs((b.pos - a.pos):Dot(a.normal)) <= RUN_FLAT and Mat.Reaches(a, b)
+-- Patches only run together where the mat has already linked them: a clear straight line across a gap is
+-- not a join, and a run folded over one becomes a single vertex joining both sides of the gap in the graph.
+local function Lined(mat, a, b)
+	return a.normal:Dot(b.normal) > RUN_FACING and math.abs((b.pos - a.pos):Dot(a.normal)) <= RUN_FLAT
+		and mat:Linked(a, b) and Mat.Reaches(a, b)
 end
 
--- Straight runs of settled patches, side by side on the same flat face, fold into one run each.
+-- Straight runs of settled patches the mat has linked, side by side on the same flat face, fold into one
+-- run each.
 function ENT:Merging(now, stirring, age, most)
 	local mat = self.Mat
 	local at, grid = {}, {}
@@ -204,17 +208,17 @@ function ENT:Merging(now, stirring, age, most)
 			if not used[node] and (along[1] == axis or along[2] == axis) then
 				local prev = Next(node, axis, -1)
 				-- Only start from the front end of a line, so each line is taken in one go.
-				if not (prev and not used[prev] and Lined(prev, node)) then
+				if not (prev and not used[prev] and Lined(mat, prev, node)) then
 					local run, last = { node }, node
 					while #run < RUN_MAX do
 						local nxt = Next(last, axis, 1)
-						if not nxt or used[nxt] or not Lined(last, nxt) then break end
+						if not nxt or used[nxt] or not Lined(mat, last, nxt) then break end
 						run[#run + 1], last = nxt, nxt
 					end
 					if #run >= 2 then
 						for _, p in ipairs(run) do used[p] = true end
 						local merged = mat:Fold(run, node.felt, now, true)
-						merged.run = true
+						if merged then merged.run = true end
 						made = made + 1
 						if made >= most then
 							self.GoalStale, self.MergeAt = true, cursor
