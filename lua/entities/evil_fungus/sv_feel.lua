@@ -382,9 +382,14 @@ function ENT:Shake(now)
 		if not self.Touching[ent] then
 			local shake = Shaking(ent)
 			local reach = range * shake
-			local pos = ent:GetPos()
-			local box = Vector(math.Clamp(pos.x, mins.x, maxs.x), math.Clamp(pos.y, mins.y, maxs.y), math.Clamp(pos.z, mins.z, maxs.z))
-			if shake > 0 and box:DistToSqr(pos) <= reach * reach then
+			local pos, close = nil, false
+			if shake > 0 then
+				pos = ent:GetPos()
+				local x, y, z = pos:Unpack()
+				local dx, dy, dz = x - math.Clamp(x, mins.x, maxs.x), y - math.Clamp(y, mins.y, maxs.y), z - math.Clamp(z, mins.z, maxs.z)
+				close = dx * dx + dy * dy + dz * dz <= reach * reach
+			end
+			if close then
 				local node = self:Closest(pos)
 				local d = node and node.pos:Distance(pos)
 				if d and d <= reach then

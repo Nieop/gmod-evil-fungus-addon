@@ -27,7 +27,15 @@ local TAPER = 0.7
 local LIFT = 0.45
 local BEND = 0.35
 local WIGGLE = 0.12
-local DRAW_RANGE = 6000
+local MAX_RANGE = 16000
+-- Cameras and mirrors can't be assumed to share the player's zoom, so they get this flat range and full detail.
+local LEGACY_RANGE = 6000
+-- Past the distance where strands under TIER_MIN are thinner than a pixel, a chunk draws only its thicker ones.
+-- Past the same for FAR_LEVEL, a whole cell draws one merged mesh of just its veins.
+local TIER_MIN = 4
+local FAR_LEVEL = 9
+local LOD_SLACK = 0.12
+local LAZY_MS = 1
 local BUILD_MS = 1.5
 local MAX_CHUNK_EDGES = 1500
 local MAX_CHUNK_QUADS = 8000
@@ -37,8 +45,13 @@ local BODY_NODES = 500
 local BODY_CELL = 48
 local BODY_PICK = 0.1
 local STRAIGHT = 0.3
--- Out to how far, how many sides and bends a strand of body gets, and how often it's rebuilt to pulse.
-local BODY_LOD = { { 1200, 6, 2, 0.1 }, { 3000, 4, 1, 0.25 }, { math.huge, 3, 1, 0.5 } }
+-- A strand of body this many pixels wide or more gets the band's sides and bends, and is rebuilt that often to pulse.
+local BODY_LOD = { { 7, 6, 2, 0.1 }, { 3, 4, 1, 0.25 }, { 0, 3, 1, 0.5 } }
+-- A body strand's width when working out a cell's band, and how far its strands can reach from the cell's middle.
+local BODY_NOM = 6
+local BODY_CELL_R = 72
+-- Seconds a cell that fell out of the nearest keeps its mesh, so cells on the edge aren't rebuilt every other pick.
+local BODY_KEEP = 1
 local BODY_R = 2.2
 local BODY_SHOW = 6
 local BODY_GONE = 0.01
@@ -67,6 +80,9 @@ local WEB = CreateMaterial("evil_fungus_web", "UnlitGeneric", {
 
 local COST_SMOOTH = 0.05
 local cv_cost = CreateClientConVar("evil_fungus_cost", "0", false, false, "Show how many milliseconds a frame the fungus takes to draw")
+local cv_pixels = CreateClientConVar("evil_fungus_min_pixels", "0.5", true, false, "Strands thinner than this many pixels on screen aren't drawn")
+local cv_cull = CreateClientConVar("evil_fungus_cull", "1", false, false, "Debug: 0 draws everything in range, whatever the view or size, to see what culling saves")
+local cv_check = CreateClientConVar("evil_fungus_view_check", "0", false, false, "Debug: shows where a test point should land on screen next to where it does, to check the zoom maths")
 
 EvilFungus.Cost = EvilFungus.Cost or {}
 
@@ -125,14 +141,24 @@ end
 -- Meshes built before a reload may be in another vertex format, so everything is rebuilt.
 for _, chunk in pairs(EvilFungus.Client and EvilFungus.Client.chunks or {}) do
 	if chunk.mesh then chunk.mesh:Destroy() end
+	if chunk.lod1 then chunk.lod1:Destroy() end
+	if chunk.denseMesh then chunk.denseMesh:Destroy() end
+	if chunk.denseLod1 then chunk.denseLod1:Destroy() end
 	if chunk.webMesh then chunk.webMesh:Destroy() end
 	if chunk.bodyMesh then chunk.bodyMesh:Destroy() end
-	chunk.mesh, chunk.webMesh, chunk.bodyMesh, chunk.bodyBuilt = nil, nil, nil, nil
+	if chunk.bodyDenseMesh then chunk.bodyDenseMesh:Destroy() end
+	chunk.mesh, chunk.lod1, chunk.denseMesh, chunk.denseLod1, chunk.webMesh, chunk.bodyMesh, chunk.bodyDenseMesh, chunk.bodyBuilt = nil, nil, nil, nil, nil, nil, nil, nil
 	EvilFungus.Client.Stale(chunk, 0)
+end
+for _, cell in pairs(EvilFungus.Client and EvilFungus.Client.cells or {}) do
+	if cell.far then cell.far:Destroy() end
+	if cell.farDense then cell.farDense:Destroy() end
+	cell.far, cell.farDense, cell.farStale = nil, nil, true
 end
 for _, cell in pairs(EvilFungus.Client and EvilFungus.Client.bodyCells or {}) do
 	if cell.bodyMesh then cell.bodyMesh:Destroy() end
-	cell.bodyMesh, cell.bodyBuilt = nil, nil
+	if cell.bodyDenseMesh then cell.bodyDenseMesh:Destroy() end
+	cell.bodyMesh, cell.bodyDenseMesh, cell.bodyBuilt = nil, nil, nil
 end
 for _, rag in ipairs(ents.FindByClass("prop_ragdoll*")) do
 	if rag.EvilFungusMesh then
@@ -307,8 +333,86 @@ EvilFungus.Strands = {
 	DENSE_TINT = DENSE_TINT,
 }
 
+local function LevelRadius(level)
+	return Lerp(level / LEVELS, R_THIN, R_THICK)
+end
+
 local function Radius(e)
-	return Lerp(e.level / LEVELS, R_THIN, R_THICK)
+	return LevelRadius(e.level)
+end
+
+-- What the camera sees, kept as plain numbers. Vector calls per chunk per frame add up, and a loop of nothing
+-- but arithmetic stays fast.
+-- Everything is judged in pixels, not units, so zooming in just stretches every limit out with it.
+local Cam = {}
+local ex, ey, ez = 0, 0, 0
+local fx, fy, fz, rx, ry, rz, ux, uy, uz = 1, 0, 0, 0, 1, 0, 0, 0, 1
+local tanH, tanV, secH, secV = 1, 0.75, 1.414, 1.25
+-- pxPerUnit is how many pixels a unit is across at a depth of one unit. kpx is how deep a unit of width goes before it's thinner than the pixel limit.
+local pxPerUnit, kpx = 720, 1440
+-- False for views that aren't the player's own, which get a flat range and no culling.
+local framed = false
+-- The depth past which a strand of each level is thinner than the pixel limit.
+local zVis = {}
+
+-- The engine's fov is across a 4:3 screen, so the vertical half-angle comes from that and the real aspect widens it.
+local function Aim(ox, oy, oz, ang, fov)
+	local c = Cam
+	c.ex, c.ey, c.ez = ox, oy, oz
+	c.fx, c.fy, c.fz = ang:Forward():Unpack()
+	c.rx, c.ry, c.rz = ang:Right():Unpack()
+	c.ux, c.uy, c.uz = ang:Up():Unpack()
+	local tv = math.tan(math.rad(fov) * 0.5) * 0.75
+	c.tanV, c.tanH = tv, tv * ScrW() / ScrH()
+	c.secV, c.secH = math.sqrt(1 + tv * tv), math.sqrt(1 + c.tanH * c.tanH)
+	c.pxPerUnit = ScrH() * 0.5 / tv
+	c.ok = true
+end
+
+local function Use()
+	local c = Cam
+	if not c.ok then
+		ex, ey, ez = EyePos():Unpack()
+		framed = false
+		return
+	end
+	ex, ey, ez = c.ex, c.ey, c.ez
+	fx, fy, fz, rx, ry, rz, ux, uy, uz = c.fx, c.fy, c.fz, c.rx, c.ry, c.rz, c.ux, c.uy, c.uz
+	tanH, tanV, secH, secV, pxPerUnit = c.tanH, c.tanV, c.secH, c.secV, c.pxPerUnit
+	kpx = pxPerUnit / math.max(0.05, cv_pixels:GetFloat())
+	for level = 0, LEVELS do zVis[level] = math.min(MAX_RANGE, 2 * LevelRadius(level) * kpx) end
+	framed = cv_cull:GetBool()
+end
+
+local function Legacy()
+	ex, ey, ez = EyePos():Unpack()
+	framed = false
+end
+
+-- How deep a sphere is along the view if any of it is on screen, nil if none is.
+-- Without a known view it's 0 for anything inside the flat range.
+local function Depth(cx, cy, cz, radius)
+	local dx, dy, dz = cx - ex, cy - ey, cz - ez
+	if not framed then
+		local reach = LEGACY_RANGE + radius
+		if dx * dx + dy * dy + dz * dz < reach * reach then return 0 end
+		return nil
+	end
+	local z = fx * dx + fy * dy + fz * dz
+	if z < -radius then return nil end
+	local x = rx * dx + ry * dy + rz * dz
+	if math.abs(x) - z * tanH > radius * secH then return nil end
+	local y = ux * dx + uy * dy + uz * dz
+	if math.abs(y) - z * tanV > radius * secV then return nil end
+	return z
+end
+
+-- Strands too thin to see from here wait to be rebuilt until you're closer or zoomed in. Settled mat has webs, which show from much further.
+local function Worth(chunk)
+	if not framed or chunk.count <= 0 then return true end
+	local dx, dy, dz = chunk.cx - ex, chunk.cy - ey, chunk.cz - ez
+	local reach = next(chunk.patches) and MAX_RANGE or (chunk.dia or 2 * R_THICK) * kpx
+	return math.sqrt(dx * dx + dy * dy + dz * dz) - chunk.R <= reach
 end
 
 local function Web(node)
@@ -386,10 +490,37 @@ local function BuildMesh(quads, material, label, build)
 	return im
 end
 
+-- The strands to draw from a thickness up. The thin ones inside settled mat stay hidden.
+-- dense picks only the strands wearing the stone skin, or only the ones that aren't when false.
+local function Collect(edges, minLevel, perEdge, list, quads, dense)
+	for e in pairs(edges) do
+		if #list >= MAX_CHUNK_EDGES or quads + perEdge > MAX_CHUNK_QUADS then break end
+		local isDense = e.a.dense or e.b.dense
+		if (dense == nil or (dense and isDense) or (not dense and not isDense))
+			and e.level >= minLevel and (not (e.a.felt or e.b.felt) or e.level >= VEIN_SHOWN) then
+			list[#list + 1] = e
+			quads = quads + perEdge
+		end
+	end
+	return quads
+end
+
 local function Build(chunk)
 	if chunk.mesh then
 		chunk.mesh:Destroy()
 		chunk.mesh = nil
+	end
+	if chunk.lod1 then
+		chunk.lod1:Destroy()
+		chunk.lod1 = nil
+	end
+	if chunk.denseMesh then
+		chunk.denseMesh:Destroy()
+		chunk.denseMesh = nil
+	end
+	if chunk.denseLod1 then
+		chunk.denseLod1:Destroy()
+		chunk.denseLod1 = nil
 	end
 	if chunk.webMesh then
 		chunk.webMesh:Destroy()
@@ -400,7 +531,7 @@ local function Build(chunk)
 		chunk.denseMesh = nil
 	end
 	if chunk.count <= 0 then
-		EvilFungus.Client.chunks[chunk.key] = nil
+		EvilFungus.Client.DropChunk(chunk)
 		return
 	end
 
@@ -422,6 +553,12 @@ local function Build(chunk)
 		for _, web in ipairs(webs) do Lay(web) end
 	end)
 
+	local cell = chunk.cell
+	if cell then
+		cell.dirty, cell.farStale = true, true
+	end
+	chunk.lodStale = true
+
 	local list, dense, quads, denseQuads, tube = {}, {}, 0, 0, SEGMENTS * ROOT_SIDES
 	for e in pairs(chunk.edges) do
 		if #list + #dense >= MAX_CHUNK_EDGES or quads + denseQuads + tube > MAX_CHUNK_QUADS then break end
@@ -435,6 +572,11 @@ local function Build(chunk)
 			end
 		end
 	end
+
+	local dia = 0
+	for _, e in ipairs(list) do dia = math.max(dia, 2 * Radius(e)) end
+	for _, e in ipairs(dense) do dia = math.max(dia, 2 * Radius(e)) end
+	chunk.dia = dia
 
 	chunk.mesh = BuildMesh(quads, MAT, "a mat chunk", function()
 		for _, e in ipairs(list) do
@@ -460,13 +602,98 @@ local function Build(chunk)
 	end)
 end
 
+-- A chunk's thinner strands are only dropped from its far mesh, and a cell's far mesh is only made, once something
+-- wants to draw them, and only so long a frame. Until then, whatever's already built is drawn.
+local lazyStop = 0
+
+local function LazyTier(chunk)
+	if SysTime() >= lazyStop then return end
+	local list, dense = {}, {}
+	local quads = Collect(chunk.edges, TIER_MIN, ROOT_SIDES, list, 0, false)
+	local denseQuads = Collect(chunk.edges, TIER_MIN, ROOT_SIDES, dense, 0, true)
+	if chunk.lod1 then chunk.lod1:Destroy() end
+	if chunk.denseLod1 then chunk.denseLod1:Destroy() end
+	chunk.lod1 = BuildMesh(quads, MAT, "a thin mat chunk", function()
+		for _, e in ipairs(list) do
+			local k = e.level / LEVELS
+			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
+			local r = Radius(e)
+			Tube(e, r, r * TAPER, ROOT_SIDES,
+				Lerp(k, ROOT[1], VEIN[1]) * jitter, Lerp(k, ROOT[2], VEIN[2]) * jitter,
+				Lerp(k, ROOT[3], VEIN[3]) * jitter, 1, true)
+		end
+	end) or false
+	chunk.denseLod1 = BuildMesh(denseQuads, DENSE, "a thin dense chunk", function()
+		for _, e in ipairs(dense) do
+			local k = e.level / LEVELS
+			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
+			local r = Radius(e)
+			Tube(e, r, r * TAPER, ROOT_SIDES,
+				Lerp(k, ROOT[1], VEIN[1]) * jitter * DENSE_TINT[1],
+				Lerp(k, ROOT[2], VEIN[2]) * jitter * DENSE_TINT[2],
+				Lerp(k, ROOT[3], VEIN[3]) * jitter * DENSE_TINT[3], 1, true)
+		end
+	end) or false
+	chunk.lodStale = false
+end
+
+local function CellList(cell)
+	if cell.dirty then
+		local list, webs = {}, {}
+		for chunk in pairs(cell.chunks) do
+			list[#list + 1] = chunk
+			if chunk.webMesh then webs[#webs + 1] = chunk end
+		end
+		cell.list, cell.webs, cell.dirty = list, webs, false
+	end
+	return cell.list
+end
+
+local function LazyFar(cell)
+	if SysTime() >= lazyStop then return end
+	local list, dense = {}, {}
+	local quads, denseQuads = 0, 0
+	for _, chunk in ipairs(CellList(cell)) do
+		quads = Collect(chunk.edges, FAR_LEVEL, ROOT_SIDES, list, quads, false)
+		denseQuads = Collect(chunk.edges, FAR_LEVEL, ROOT_SIDES, dense, denseQuads, true)
+	end
+	if cell.far then cell.far:Destroy() end
+	if cell.farDense then cell.farDense:Destroy() end
+	cell.far = BuildMesh(quads, MAT, "a far mat cell", function()
+		for _, e in ipairs(list) do
+			local k = e.level / LEVELS
+			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
+			local r = Radius(e)
+			Tube(e, r, r * TAPER, ROOT_SIDES,
+				Lerp(k, ROOT[1], VEIN[1]) * jitter, Lerp(k, ROOT[2], VEIN[2]) * jitter,
+				Lerp(k, ROOT[3], VEIN[3]) * jitter, 1, true)
+		end
+	end) or false
+	cell.farDense = BuildMesh(denseQuads, DENSE, "a far dense cell", function()
+		for _, e in ipairs(dense) do
+			local k = e.level / LEVELS
+			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
+			local r = Radius(e)
+			Tube(e, r, r * TAPER, ROOT_SIDES,
+				Lerp(k, ROOT[1], VEIN[1]) * jitter * DENSE_TINT[1],
+				Lerp(k, ROOT[2], VEIN[2]) * jitter * DENSE_TINT[2],
+				Lerp(k, ROOT[3], VEIN[3]) * jitter * DENSE_TINT[3], 1, true)
+		end
+	end) or false
+	cell.farStale = false
+end
+
 -- Only so long a frame goes on rebuilding the mat. Whatever's left waits for the next one.
 local function Rebuild()
+	local M = EvilFungus.Client
 	local now, stop = RealTime(), SysTime() + BUILD_MS / 1000
-	for _, chunk in pairs(EvilFungus.Client.chunks) do
-		if chunk.due and now >= chunk.due then
+	for chunk in pairs(M.due) do
+		if not chunk.due then
+			M.due[chunk] = nil
+		elseif now >= chunk.due and Worth(chunk) then
 			chunk.due = nil
 			Build(chunk)
+			if not chunk.due then M.due[chunk] = nil end
 			if SysTime() >= stop then return end
 		end
 	end
@@ -523,7 +750,7 @@ local function CellFor(e, M)
 	local key = (ix + 512) * 1048576 + (iy + 512) * 1024 + (iz + 512)
 	cell = M.bodyCells[key]
 	if not cell then
-		cell = { list = {}, n = 0, center = Vector((ix + 0.5) * BODY_CELL, (iy + 0.5) * BODY_CELL, (iz + 0.5) * BODY_CELL) }
+		cell = { list = {}, n = 0, cx = (ix + 0.5) * BODY_CELL, cy = (iy + 0.5) * BODY_CELL, cz = (iz + 0.5) * BODY_CELL }
 		M.bodyCells[key] = cell
 	end
 	e.bodyCell = cell
@@ -543,9 +770,9 @@ local function Queue(e, M)
 	return 1
 end
 
-local function Lod(d2)
+local function Lod(dist)
 	for _, band in ipairs(BODY_LOD) do
-		if d2 < band[1] * band[1] then return band end
+		if band[1] <= 0 or dist < 2 * BODY_NOM * pxPerUnit / band[1] then return band end
 	end
 	return BODY_LOD[#BODY_LOD]
 end
@@ -608,11 +835,14 @@ local function BakeBody(cell)
 end
 
 -- Which strands are body worth drawing, and where. What the server says about the body only changes a few times a second.
-local function Select(eye, M)
-	local r2, n = DRAW_RANGE * DRAW_RANGE, 0
+-- This doesn't look at where the camera is facing, so a quick turn finds the body already waiting.
+local function Select(M)
+	local range = framed and math.min(MAX_RANGE, 2 * BODY_NOM * kpx) or LEGACY_RANGE
+	local r2, n = range * range, 0
 	for node in pairs(M.body) do
 		if node.shown > BODY_GONE then
-			local d2 = node.pos:DistToSqr(eye)
+			local dx, dy, dz = node.x - ex, node.y - ey, node.z - ez
+			local d2 = dx * dx + dy * dy + dz * dz
 			if d2 < r2 then
 				n = n + 1
 				candidates[n] = node
@@ -635,27 +865,30 @@ local function Select(eye, M)
 	end
 	M.bodyDrawn = queued
 
-	for i = 1, cellCount do
-		if cells[i].pass ~= pass then ForgetBody(cells[i]) end
-		cells[i] = nil
-	end
-	local count = 0
+	local now, count = RealTime(), 0
 	for _, cell in pairs(M.bodyCells) do
 		if cell.pass == pass then
 			count = count + 1
 			cells[count] = cell
-			cell.lod = Lod(cell.center:DistToSqr(eye))
+			cell.seen = now
+			local dx, dy, dz = cell.cx - ex, cell.cy - ey, cell.cz - ez
+			cell.lod = Lod(math.sqrt(dx * dx + dy * dy + dz * dz))
+		elseif cell.bodyMesh and now - (cell.seen or 0) > BODY_KEEP then
+			ForgetBody(cell)
 		end
 	end
+	for i = cellCount, count + 1, -1 do cells[i] = nil end
 	cellCount = count
 	table.sort(cells, function(a, b) return (a.bodyBuilt or -1) < (b.bodyBuilt or -1) end)
 end
+
+local tally = { frame = -1, lod0 = 0, lod1 = 0, far = 0, webs = 0, body = 0, cells = 0, dense = 0, lodDense = 0, farDense = 0, bodyDense = 0 }
 
 local nextPick, baked = 0, -1
 
 -- The body is the only part that moves. Each cell is rebuilt to pulse every so often, nearer ones more often,
 -- stalest first and only for so long a frame.
-local function DrawBody(eye, main)
+local function DrawBody(main)
 	local M = EvilFungus.Client
 	local frame = FrameNumber()
 	if main and baked ~= frame then
@@ -663,7 +896,7 @@ local function DrawBody(eye, main)
 		local now = RealTime()
 		if now >= nextPick then
 			nextPick = now + BODY_PICK
-			Select(eye, M)
+			Select(M)
 		end
 
 		local stop = SysTime() + BODY_MS / 1000
@@ -678,13 +911,105 @@ local function DrawBody(eye, main)
 
 	render.SetMaterial(FLESH)
 	for i = 1, cellCount do
-		local im = cells[i].bodyMesh
-		if im then im:Draw() end
+		local cell = cells[i]
+		local im = cell.bodyMesh
+		if im and Depth(cell.cx, cell.cy, cell.cz, BODY_CELL_R) then
+			tally.body = tally.body + 1
+			im:Draw()
+		end
 	end
 	render.SetMaterial(DENSE)
 	for i = 1, cellCount do
-		local im = cells[i].bodyDenseMesh
-		if im then im:Draw() end
+		local cell = cells[i]
+		local im = cell.bodyDenseMesh
+		if im and Depth(cell.cx, cell.cy, cell.cz, BODY_CELL_R) then
+			tally.bodyDense = tally.bodyDense + 1
+			im:Draw()
+		end
+	end
+end
+
+-- Which of a chunk's two meshes to draw. It has to go a little past the line to switch, so a slow zoom doesn't flicker.
+local function Tier(chunk, z, line)
+	local want = z > line and 1 or 0
+	local was = chunk.tier or 0
+	if want ~= was then
+		local past = want > was and z / (1 + LOD_SLACK) or z * (1 + LOD_SLACK)
+		if (past > line and 1 or 0) ~= want then want = was end
+	end
+	chunk.tier = want
+	return want
+end
+
+local function DrawCell(cell, z, dense)
+	local list = CellList(cell)
+	if not framed then
+		for i = 1, #list do
+			local chunk = list[i]
+			local im
+			if dense then im = chunk.denseMesh else im = chunk.mesh end
+			if im and Depth(chunk.cx, chunk.cy, chunk.cz, chunk.R) then
+				if dense then
+					tally.dense = tally.dense + 1
+				else
+					tally.lod0 = tally.lod0 + 1
+				end
+				im:Draw()
+			end
+		end
+		return
+	end
+
+	local near = z - cell.R
+	if near > zVis[LEVELS] then return end
+	if near > zVis[FAR_LEVEL - 1] then
+		if cell.far == nil or cell.farDense == nil or cell.farStale then LazyFar(cell) end
+		local far
+		if dense then far = cell.farDense else far = cell.far end
+		if far == nil then return end
+		if far then
+			if dense then
+				tally.farDense = tally.farDense + 1
+			else
+				tally.far = tally.far + 1
+			end
+			far:Draw()
+		end
+		return
+	end
+
+	local line = zVis[TIER_MIN - 1]
+	for i = 1, #list do
+		local chunk = list[i]
+		local im
+		if dense then im = chunk.denseMesh or chunk.denseLod1 else im = chunk.mesh or chunk.lod1 end
+		if im then
+			local cz = Depth(chunk.cx, chunk.cy, chunk.cz, chunk.R)
+			if cz and cz - chunk.R <= chunk.dia * kpx then
+				if Tier(chunk, cz, line) == 1 then
+					if chunk.lod1 == nil or chunk.denseLod1 == nil or chunk.lodStale then LazyTier(chunk) end
+					if dense then im = chunk.denseLod1 else im = chunk.lod1 end
+					if im then
+						if dense then
+							tally.lodDense = tally.lodDense + 1
+						else
+							tally.lod1 = tally.lod1 + 1
+						end
+						im:Draw()
+					end
+				else
+					if dense then im = chunk.denseMesh else im = chunk.mesh end
+					if im then
+						if dense then
+							tally.dense = tally.dense + 1
+						else
+							tally.lod0 = tally.lod0 + 1
+						end
+						im:Draw()
+					end
+				end
+			end
+		end
 	end
 end
 
@@ -710,8 +1035,8 @@ hook.Add("Think", "EvilFungusRender", Show)
 local view = EvilFungus.View or { frame = -1 }
 EvilFungus.View = view
 
-hook.Add("RenderScene", "EvilFungusView", function(origin)
-	view.origin, view.frame = origin, FrameNumber()
+hook.Add("RenderScene", "EvilFungusView", function(origin, angles, fov)
+	view.origin, view.angles, view.fov, view.frame = origin, angles, fov, FrameNumber()
 end)
 
 function EvilFungus.MainView(depth, _, sky3d)
@@ -765,57 +1090,116 @@ function EvilFungus.DrawPass(name, draw)
 	end)
 end
 
-local rebuilt, eye = -1, Vector()
+local rebuilt = -1
+local vis, visZ, visCount = {}, {}, 0
 
 EvilFungus.DrawPass("EvilFungusRender", function(main)
+	local M = EvilFungus.Client
+	if not M.cells then return end
 	local t = SysTime()
 	local frame = FrameNumber()
+	local first = false
 	local fresh = view.frame == frame and view.origin
 	if main and rebuilt ~= frame and (fresh or not render.GetRenderTarget() or frame - rebuilt > STALE_FRAMES) then
-		rebuilt, eye = frame, fresh and Vector(fresh) or EyePos()
+		rebuilt, first = frame, true
+		if fresh then
+			Aim(fresh.x, fresh.y, fresh.z, view.angles, view.fov or 75)
+		else
+			local setup = render.GetViewSetup()
+			local o = setup.origin
+			Aim(o.x, o.y, o.z, setup.angles, setup.fov_unscaled or setup.fov)
+		end
+	end
+	if main then Use() else Legacy() end
+	lazyStop = SysTime() + LAZY_MS / 1000
+	if first then
 		Show()
 		Rebuild()
 		t = EvilFungus.Measure("rebuild", t)
 	end
-	local from = main and eye or EyePos()
-
-	local r = DRAW_RANGE + 128
-	local r2 = r * r
-	render.SetMaterial(MAT)
-	for _, chunk in pairs(EvilFungus.Client.chunks) do
-		if chunk.mesh and chunk.center:DistToSqr(from) < (chunk.cull or r2) then chunk.mesh:Draw() end
+	if tally.frame ~= frame then
+		tally.frame, tally.lod0, tally.lod1, tally.far, tally.webs, tally.body, tally.cells, tally.dense, tally.lodDense, tally.farDense, tally.bodyDense = frame, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	end
+	render.SetMaterial(MAT)
+	visCount = 0
+	for _, cell in pairs(M.cells) do
+		local z = Depth(cell.cx, cell.cy, cell.cz, cell.R)
+		if z then
+			visCount = visCount + 1
+			vis[visCount] = cell
+			visZ[visCount] = z
+			DrawCell(cell, z, false)
+		end
+	end
+	for i = #vis, visCount + 1, -1 do
+		vis[i], visZ[i] = nil, nil
+	end
+	tally.cells = tally.cells + visCount
+
 	render.SetMaterial(DENSE)
-	for _, chunk in pairs(EvilFungus.Client.chunks) do
-		if chunk.denseMesh and chunk.center:DistToSqr(from) < (chunk.cull or r2) then chunk.denseMesh:Draw() end
+	for i = 1, visCount do
+		DrawCell(vis[i], visZ[i], true)
 	end
 	render.SetMaterial(WEB)
-	for _, chunk in pairs(EvilFungus.Client.chunks) do
-		if chunk.webMesh and chunk.center:DistToSqr(from) < (chunk.cull or r2) then chunk.webMesh:Draw() end
+	for i = 1, visCount do
+		local webs = vis[i].webs
+		for j = 1, #webs do
+			local chunk = webs[j]
+			local im = chunk.webMesh
+			if im then
+				local z = Depth(chunk.cx, chunk.cy, chunk.cz, chunk.R)
+				if z and (not framed or z - chunk.R <= MAX_RANGE) then
+					tally.webs = tally.webs + 1
+					im:Draw()
+				end
+			end
+		end
 	end
 	t = EvilFungus.Measure("chunks", t)
-	DrawBody(from, main)
+	DrawBody(main)
 	EvilFungus.Measure("body", t)
 end)
 
 hook.Add("HUDPaint", "EvilFungusCost", function()
 	if not cv_cost:GetBool() then return end
 	local M, c = EvilFungus.Client, EvilFungus.Cost
-	local chunks, strands, patches = 0, 0, 0
+	local chunks, strands, patches, cellCountAll = 0, 0, 0, 0
 	for _, chunk in pairs(M.chunks) do
 		chunks = chunks + 1
 		strands = strands + chunk.count
 		for _ in pairs(chunk.patches or {}) do patches = patches + 1 end
 	end
+	for _ in pairs(M.cells or {}) do cellCountAll = cellCountAll + 1 end
 	strands = strands - patches
 	local lines = {
 		("rebuilding mat  %.2f ms"):format(c.rebuild or 0),
 		("drawing mat     %.2f ms  (%d chunks, %d strands, %d settled)"):format(c.chunks or 0, chunks, strands, patches),
 		("drawing body    %.2f ms  (%d strands)"):format(c.body or 0, M.bodyDrawn or 0),
+		("meshes drawn    %d full, %d thin, %d far, %d web, %d body, %d dense"):format(tally.lod0, tally.lod1, tally.far, tally.webs, tally.body, tally.dense + tally.lodDense + tally.farDense + tally.bodyDense),
+		("cells in view   %d of %d%s"):format(tally.cells, cellCountAll, framed and "" or "  (no view culling)"),
 		("sleepers        %.2f ms"):format(c.sleepers or 0),
 		("synced          %d of %d nodes"):format(M.count or 0, GetGlobal2Int(EvilFungus.NODES_VAR, 0)),
 	}
 	for i, line in ipairs(lines) do
 		draw.SimpleText(line, "BudgetLabel", 24, 120 + i * 14, color_white)
 	end
+end)
+
+-- A point ahead, to the side and up, should land on the green square. If the red one is somewhere else the zoom maths is off.
+hook.Add("HUDPaint", "EvilFungusViewCheck", function()
+	if not cv_check:GetBool() or not Cam.ok then return end
+	local c = Cam
+	local ahead, side, rise = 1000, 400, 250
+	local p = Vector(
+		c.ex + c.fx * ahead + c.rx * side + c.ux * rise,
+		c.ey + c.fy * ahead + c.ry * side + c.uy * rise,
+		c.ez + c.fz * ahead + c.rz * side + c.uz * rise)
+	local actual = p:ToScreen()
+	local sx = ScrW() * 0.5 * (1 + side / ahead / c.tanH)
+	local sy = ScrH() * 0.5 * (1 - rise / ahead / c.tanV)
+	surface.SetDrawColor(0, 255, 0)
+	surface.DrawRect(sx - 4, sy - 4, 8, 8)
+	surface.SetDrawColor(255, 0, 0)
+	surface.DrawRect(actual.x - 2, actual.y - 2, 4, 4)
+	draw.SimpleText(("expected %.0f, %.0f   actual %.0f, %.0f"):format(sx, sy, actual.x, actual.y), "BudgetLabel", 24, 240, color_white)
 end)

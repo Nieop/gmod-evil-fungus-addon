@@ -36,7 +36,7 @@ Mat.EMPTY = EMPTY
 Mat.FUSE = FUSE
 
 function EvilFungus.NewMat()
-	return setmetatable({ nodes = {}, count = 0, cells = {}, full = {}, air = {}, burning = {}, woven = {}, wovenCount = 0,
+	return setmetatable({ nodes = {}, count = 0, cells = {}, cellCount = 0, full = {}, air = {}, burning = {}, woven = {}, wovenCount = 0,
 		settled = {}, settledCount = 0, felt = {}, sleeping = 0, nextId = 1 }, Mat)
 end
 
@@ -70,6 +70,7 @@ local function Place(self, node)
 	if not cell then
 		cell = {}
 		self.cells[key] = cell
+		self.cellCount = self.cellCount + 1
 	end
 	cell[node] = true
 	node.cell = key
@@ -86,7 +87,8 @@ end
 -- Strands never move, so their position is also kept as plain numbers. Reading a Vector costs a call into the engine.
 local function Unpack(node)
 	node.x, node.y, node.z = node.pos:Unpack()
-	node.up = node.normal.z
+	node.nx, node.ny, node.nz = node.normal:Unpack()
+	node.up = node.nz
 end
 
 -- A hidden strand is server-only: the client never hears about it or any link to it. A strand of a patch grown
@@ -109,7 +111,10 @@ local function Unplace(self, node)
 	local cell = self.cells[node.cell]
 	if cell then
 		cell[node] = nil
-		if next(cell) == nil then self.cells[node.cell] = nil end
+		if next(cell) == nil then
+			self.cells[node.cell] = nil
+			self.cellCount = self.cellCount - 1
+		end
 	end
 	self.full[node], self.air[node], self.burning[node] = nil, nil, nil
 	self.nodes[node.id] = nil
@@ -148,7 +153,7 @@ function Mat:Absorb(other)
 		for node in pairs(set) do mine[node] = true end
 		self.felt[cell] = mine
 	end
-	other.nodes, other.cells, other.full, other.air, other.burning, other.count = {}, {}, {}, {}, {}, 0
+	other.nodes, other.cells, other.cellCount, other.full, other.air, other.burning, other.count = {}, {}, 0, {}, {}, {}, 0
 	other.woven, other.wovenCount, other.settled, other.settledCount, other.felt = {}, 0, {}, 0, {}
 	other.mins, other.maxs = nil, nil
 end
@@ -195,7 +200,10 @@ function Mat:Remove(node)
 	local cell = self.cells[node.cell]
 	if cell then
 		cell[node] = nil
-		if next(cell) == nil then self.cells[node.cell] = nil end
+		if next(cell) == nil then
+			self.cells[node.cell] = nil
+			self.cellCount = self.cellCount - 1
+		end
 	end
 	for _, e in ipairs(node.edges) do
 		local other = e.a == node and e.b or e.a
@@ -288,15 +296,32 @@ function Mat:SetMass(node, m)
 	self.full[node] = m > EMPTY or nil
 end
 
+-- A big radius covers far more cells than the mat has, since the mat is only a skin. Past that, it's quicker to look at the cells that exist.
 function Mat:Near(pos, radius, visit)
 	local r2 = radius * radius
 	local px, py, pz = pos:Unpack()
 	local x0, y0, z0 = math.floor((px - radius) / CELL), math.floor((py - radius) / CELL), math.floor((pz - radius) / CELL)
 	local x1, y1, z1 = math.floor((px + radius) / CELL), math.floor((py + radius) / CELL), math.floor((pz + radius) / CELL)
+	local cells = self.cells
+	if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > self.cellCount then
+		for key, cell in pairs(cells) do
+			local iz = key % 1024 - 512
+			local iy = math.floor(key / 1024) % 1024 - 512
+			local ix = math.floor(key / 1048576) - 512
+			if ix >= x0 and ix <= x1 and iy >= y0 and iy <= y1 and iz >= z0 and iz <= z1 then
+				for node in pairs(cell) do
+					local dx, dy, dz = node.x - px, node.y - py, node.z - pz
+					local d2 = dx * dx + dy * dy + dz * dz
+					if d2 <= r2 and visit(node, d2) == false then return end
+				end
+			end
+		end
+		return
+	end
 	for ix = x0, x1 do
 		for iy = y0, y1 do
 			for iz = z0, z1 do
-				local cell = self.cells[Key(ix, iy, iz)]
+				local cell = cells[Key(ix, iy, iz)]
 				if cell then
 					for node in pairs(cell) do
 						local dx, dy, dz = node.x - px, node.y - py, node.z - pz
@@ -872,9 +897,10 @@ for colony in pairs(EvilFungus.Colonies or {}) do
 	if mat and not mat.woven then mat.woven, mat.wovenCount = {}, 0 end
 	if mat and not mat.settled then mat.settled, mat.felt = {}, {} end
 	if mat and not mat.settledCount then mat.settledCount = table.Count(mat.settled) end
+	if mat and not mat.cellCount then mat.cellCount = table.Count(mat.cells) end
 	if mat and not mat.sleeping then mat.sleeping = 0 end
 	for _, node in pairs(mat and mat.nodes or {}) do
-		if not node.x then Unpack(node) end
+		if not node.nx then Unpack(node) end
 		node.height = node.height or 0
 	end
 end

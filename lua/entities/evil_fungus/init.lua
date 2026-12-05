@@ -287,8 +287,7 @@ end
 
 local function Behind(node, x, y, z)
 	if node.air then return false end
-	local nx, ny, nz = node.normal:Unpack()
-	return (node.x - x) * nx + (node.y - y) * ny + (node.z - z) * nz > BEHIND_MARGIN
+	return (node.x - x) * node.nx + (node.y - y) * node.ny + (node.z - z) * node.nz > BEHIND_MARGIN
 end
 
 -- The strand nearest a point. sided discounts strands whose face looks away, so the body goes for the front

@@ -4,21 +4,34 @@ local old = EvilFungus.Client
 if old then
 	for _, chunk in pairs(old.chunks) do
 		if chunk.mesh then chunk.mesh:Destroy() end
-		chunk.mesh, chunk.count = nil, 0
+		if chunk.lod1 then chunk.lod1:Destroy() end
+		if chunk.denseMesh then chunk.denseMesh:Destroy() end
+		if chunk.denseLod1 then chunk.denseLod1:Destroy() end
+		if chunk.webMesh then chunk.webMesh:Destroy() end
+		chunk.mesh, chunk.lod1, chunk.denseMesh, chunk.denseLod1, chunk.webMesh, chunk.count = nil, nil, nil, nil, nil, 0
+	end
+	for _, cell in pairs(old.cells or {}) do
+		if cell.far then cell.far:Destroy() end
+		if cell.farDense then cell.farDense:Destroy() end
+		cell.far, cell.farDense = nil, nil
 	end
 	for _, cell in pairs(old.bodyCells or {}) do
 		if cell.bodyMesh then cell.bodyMesh:Destroy() end
-		cell.bodyMesh = nil
+		if cell.bodyDenseMesh then cell.bodyDenseMesh:Destroy() end
+		cell.bodyMesh, cell.bodyDenseMesh = nil, nil
 	end
 end
 
-local M = { nodes = {}, edges = {}, chunks = {}, body = {}, bodyCells = {}, count = 0 }
+local M = { nodes = {}, edges = {}, chunks = {}, cells = {}, due = {}, body = {}, bodyCells = {}, count = 0 }
 EvilFungus.Client = M
 
 local CHUNK = 64
 local SETTLED_CHUNK = 256
 local SETTLED_DELAY = 1.5
-local DRAW_RANGE = 6000
+-- Chunks are filed into bigger cells, so a view can rule out whole stretches of fungus at once.
+local CELL = 512
+-- How far a strand can stick out past the chunk it's filed under.
+local REACH = 32
 local LEVELS = 15
 local BODY_MAX_MASS = 8
 local GROWN = 0.4
@@ -29,14 +42,30 @@ local SHORT = 0.5
 
 M.LEVELS = LEVELS
 
+local function CellAt(x, y, z)
+	local ix, iy, iz = math.floor(x / CELL), math.floor(y / CELL), math.floor(z / CELL)
+	local key = (ix + 512) * 1048576 + (iy + 512) * 1024 + (iz + 512)
+	local cell = M.cells[key]
+	if not cell then
+		-- A chunk is filed by its middle, so the cell's own edges are overshot by half the biggest chunk, plus REACH.
+		cell = { key = key, chunks = {}, dirty = true, farStale = true,
+			cx = (ix + 0.5) * CELL, cy = (iy + 0.5) * CELL, cz = (iz + 0.5) * CELL, R = CELL * 0.866 + SETTLED_CHUNK * 0.866 + REACH }
+		M.cells[key] = cell
+	end
+	return cell
+end
+
 local function ChunkAt(pos, size)
 	size = size or CHUNK
 	local ix, iy, iz = math.floor(pos.x / size), math.floor(pos.y / size), math.floor(pos.z / size)
 	local key = ((ix + 512) * 1048576 + (iy + 512) * 1024 + (iz + 512)) * 2 + (size == CHUNK and 0 or 1)
 	local chunk = M.chunks[key]
 	if not chunk then
+		local cx, cy, cz = (ix + 0.5) * size, (iy + 0.5) * size, (iz + 0.5) * size
 		chunk = { key = key, edges = {}, patches = {}, count = 0, settled = size ~= CHUNK or nil,
-			center = Vector((ix + 0.5) * size, (iy + 0.5) * size, (iz + 0.5) * size), cull = (DRAW_RANGE + size * 2) ^ 2 }
+			cx = cx, cy = cy, cz = cz, R = size * 0.866 + REACH, cell = CellAt(cx, cy, cz) }
+		chunk.cell.chunks[chunk] = true
+		chunk.cell.dirty = true
 		M.chunks[key] = chunk
 	end
 	return chunk
@@ -49,6 +78,27 @@ end
 function M.Stale(chunk, delay)
 	if chunk.settled then delay = math.max(delay, SETTLED_DELAY) end
 	chunk.due = math.min(chunk.due or math.huge, RealTime() + delay)
+	M.due[chunk] = true
+end
+
+-- A chunk with nothing left in it is forgotten, and its cell too once it's empty.
+function M.DropChunk(chunk)
+	M.chunks[chunk.key] = nil
+	M.due[chunk] = nil
+	if chunk.mesh then chunk.mesh:Destroy() end
+	if chunk.lod1 then chunk.lod1:Destroy() end
+	if chunk.denseMesh then chunk.denseMesh:Destroy() end
+	if chunk.denseLod1 then chunk.denseLod1:Destroy() end
+	if chunk.webMesh then chunk.webMesh:Destroy() end
+	chunk.mesh, chunk.lod1, chunk.denseMesh, chunk.denseLod1, chunk.webMesh = nil, nil, nil, nil, nil
+	local cell = chunk.cell
+	cell.chunks[chunk] = nil
+	cell.dirty, cell.farStale = true, true
+	if next(cell.chunks) == nil then
+		if cell.far then cell.far:Destroy() end
+		if cell.farDense then cell.farDense:Destroy() end
+		M.cells[cell.key] = nil
+	end
 end
 
 local function Unlink(node, e)
@@ -79,7 +129,7 @@ net.Receive("EvilFungusMat", function()
 		local dense = net.ReadUInt(1) == 1
 		local felt = folded > 0
 		if not M.nodes[nid] then
-			local node = { nid = nid, pos = pos, normal = normal, edges = {}, target = 0, shown = 0, felt = felt or nil, folded = folded, dense = dense or nil }
+			local node = { nid = nid, pos = pos, x = pos.x, y = pos.y, z = pos.z, normal = normal, edges = {}, target = 0, shown = 0, felt = felt or nil, folded = folded, dense = dense or nil }
 			M.nodes[nid] = node
 			M.count = M.count + 1
 			if felt then
