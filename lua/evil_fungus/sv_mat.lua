@@ -303,8 +303,10 @@ function Mat:Near(pos, radius, visit)
 	local x0, y0, z0 = math.floor((px - radius) / CELL), math.floor((py - radius) / CELL), math.floor((pz - radius) / CELL)
 	local x1, y1, z1 = math.floor((px + radius) / CELL), math.floor((py + radius) / CELL), math.floor((pz + radius) / CELL)
 	local cells = self.cells
-	if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > self.cellCount then
+	-- Past the number of cells the mat actually has, walking those beats walking the box.
+	if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > (self.cellCount or 0) then
 		for key, cell in pairs(cells) do
+			-- Undo Key: ix * 1048576 + iy * 1024 + iz, each offset by 512.
 			local iz = key % 1024 - 512
 			local iy = math.floor(key / 1024) % 1024 - 512
 			local ix = math.floor(key / 1048576) - 512

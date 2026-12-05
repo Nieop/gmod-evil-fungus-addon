@@ -341,6 +341,19 @@ local function Radius(e)
 	return LevelRadius(e.level)
 end
 
+-- A strand as a thin tube, tinted for the stone skin when it wears one. segments is for the flat LOD tubes.
+local function Veiny(e, tint, segments)
+	local k = e.level / LEVELS
+	local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
+	local r = Radius(e)
+	local tr, tg, tb = 1, 1, 1
+	if tint then tr, tg, tb = tint[1], tint[2], tint[3] end
+	Tube(e, r, r * TAPER, ROOT_SIDES,
+		Lerp(k, ROOT[1], VEIN[1]) * jitter * tr,
+		Lerp(k, ROOT[2], VEIN[2]) * jitter * tg,
+		Lerp(k, ROOT[3], VEIN[3]) * jitter * tb, segments, true)
+end
+
 -- What the camera sees, kept as plain numbers. Vector calls per chunk per frame add up, and a loop of nothing
 -- but arithmetic stays fast.
 -- Everything is judged in pixels, not units, so zooming in just stretches every limit out with it.
@@ -495,8 +508,8 @@ end
 local function Collect(edges, minLevel, perEdge, list, quads, dense)
 	for e in pairs(edges) do
 		if #list >= MAX_CHUNK_EDGES or quads + perEdge > MAX_CHUNK_QUADS then break end
-		local isDense = e.a.dense or e.b.dense
-		if (dense == nil or (dense and isDense) or (not dense and not isDense))
+		local isDense = (e.a.dense or e.b.dense) and true or false
+		if (dense == nil or isDense == dense)
 			and e.level >= minLevel and (not (e.a.felt or e.b.felt) or e.level >= VEIN_SHOWN) then
 			list[#list + 1] = e
 			quads = quads + perEdge
@@ -525,10 +538,6 @@ local function Build(chunk)
 	if chunk.webMesh then
 		chunk.webMesh:Destroy()
 		chunk.webMesh = nil
-	end
-	if chunk.denseMesh then
-		chunk.denseMesh:Destroy()
-		chunk.denseMesh = nil
 	end
 	if chunk.count <= 0 then
 		EvilFungus.Client.DropChunk(chunk)
@@ -579,26 +588,11 @@ local function Build(chunk)
 	chunk.dia = dia
 
 	chunk.mesh = BuildMesh(quads, MAT, "a mat chunk", function()
-		for _, e in ipairs(list) do
-			local k = e.level / LEVELS
-			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
-			local r = Radius(e)
-			Tube(e, r, r * TAPER, ROOT_SIDES,
-				Lerp(k, ROOT[1], VEIN[1]) * jitter, Lerp(k, ROOT[2], VEIN[2]) * jitter,
-				Lerp(k, ROOT[3], VEIN[3]) * jitter, nil, true)
-		end
+		for _, e in ipairs(list) do Veiny(e) end
 	end)
 
 	chunk.denseMesh = BuildMesh(denseQuads, DENSE, "a dense chunk", function()
-		for _, e in ipairs(dense) do
-			local k = e.level / LEVELS
-			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
-			local r = Radius(e)
-			Tube(e, r, r * TAPER, ROOT_SIDES,
-				Lerp(k, ROOT[1], VEIN[1]) * jitter * DENSE_TINT[1],
-				Lerp(k, ROOT[2], VEIN[2]) * jitter * DENSE_TINT[2],
-				Lerp(k, ROOT[3], VEIN[3]) * jitter * DENSE_TINT[3], nil, true)
-		end
+		for _, e in ipairs(dense) do Veiny(e, DENSE_TINT) end
 	end)
 end
 
@@ -614,25 +608,10 @@ local function LazyTier(chunk)
 	if chunk.lod1 then chunk.lod1:Destroy() end
 	if chunk.denseLod1 then chunk.denseLod1:Destroy() end
 	chunk.lod1 = BuildMesh(quads, MAT, "a thin mat chunk", function()
-		for _, e in ipairs(list) do
-			local k = e.level / LEVELS
-			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
-			local r = Radius(e)
-			Tube(e, r, r * TAPER, ROOT_SIDES,
-				Lerp(k, ROOT[1], VEIN[1]) * jitter, Lerp(k, ROOT[2], VEIN[2]) * jitter,
-				Lerp(k, ROOT[3], VEIN[3]) * jitter, 1, true)
-		end
+		for _, e in ipairs(list) do Veiny(e, nil, 1) end
 	end) or false
 	chunk.denseLod1 = BuildMesh(denseQuads, DENSE, "a thin dense chunk", function()
-		for _, e in ipairs(dense) do
-			local k = e.level / LEVELS
-			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
-			local r = Radius(e)
-			Tube(e, r, r * TAPER, ROOT_SIDES,
-				Lerp(k, ROOT[1], VEIN[1]) * jitter * DENSE_TINT[1],
-				Lerp(k, ROOT[2], VEIN[2]) * jitter * DENSE_TINT[2],
-				Lerp(k, ROOT[3], VEIN[3]) * jitter * DENSE_TINT[3], 1, true)
-		end
+		for _, e in ipairs(dense) do Veiny(e, DENSE_TINT, 1) end
 	end) or false
 	chunk.lodStale = false
 end
@@ -660,25 +639,10 @@ local function LazyFar(cell)
 	if cell.far then cell.far:Destroy() end
 	if cell.farDense then cell.farDense:Destroy() end
 	cell.far = BuildMesh(quads, MAT, "a far mat cell", function()
-		for _, e in ipairs(list) do
-			local k = e.level / LEVELS
-			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
-			local r = Radius(e)
-			Tube(e, r, r * TAPER, ROOT_SIDES,
-				Lerp(k, ROOT[1], VEIN[1]) * jitter, Lerp(k, ROOT[2], VEIN[2]) * jitter,
-				Lerp(k, ROOT[3], VEIN[3]) * jitter, 1, true)
-		end
+		for _, e in ipairs(list) do Veiny(e, nil, 1) end
 	end) or false
 	cell.farDense = BuildMesh(denseQuads, DENSE, "a far dense cell", function()
-		for _, e in ipairs(dense) do
-			local k = e.level / LEVELS
-			local jitter = 0.9 + 0.2 * Hash(e.eid + 7)
-			local r = Radius(e)
-			Tube(e, r, r * TAPER, ROOT_SIDES,
-				Lerp(k, ROOT[1], VEIN[1]) * jitter * DENSE_TINT[1],
-				Lerp(k, ROOT[2], VEIN[2]) * jitter * DENSE_TINT[2],
-				Lerp(k, ROOT[3], VEIN[3]) * jitter * DENSE_TINT[3], 1, true)
-		end
+		for _, e in ipairs(dense) do Veiny(e, DENSE_TINT, 1) end
 	end) or false
 	cell.farStale = false
 end
@@ -884,6 +848,13 @@ end
 
 local tally = { frame = -1, lod0 = 0, lod1 = 0, far = 0, webs = 0, body = 0, cells = 0, dense = 0, lodDense = 0, farDense = 0, bodyDense = 0 }
 
+-- Draws one mesh if there is one, and counts it under key for the cost readout.
+local function Blit(im, key)
+	if not im then return end
+	tally[key] = tally[key] + 1
+	im:Draw()
+end
+
 local nextPick, baked = 0, -1
 
 -- The body is the only part that moves. Each cell is rebuilt to pulse every so often, nearer ones more often,
@@ -912,20 +883,12 @@ local function DrawBody(main)
 	render.SetMaterial(FLESH)
 	for i = 1, cellCount do
 		local cell = cells[i]
-		local im = cell.bodyMesh
-		if im and Depth(cell.cx, cell.cy, cell.cz, BODY_CELL_R) then
-			tally.body = tally.body + 1
-			im:Draw()
-		end
+		if Depth(cell.cx, cell.cy, cell.cz, BODY_CELL_R) then Blit(cell.bodyMesh, "body") end
 	end
 	render.SetMaterial(DENSE)
 	for i = 1, cellCount do
 		local cell = cells[i]
-		local im = cell.bodyDenseMesh
-		if im and Depth(cell.cx, cell.cy, cell.cz, BODY_CELL_R) then
-			tally.bodyDense = tally.bodyDense + 1
-			im:Draw()
-		end
+		if Depth(cell.cx, cell.cy, cell.cz, BODY_CELL_R) then Blit(cell.bodyDenseMesh, "bodyDense") end
 	end
 end
 
@@ -935,7 +898,7 @@ local function Tier(chunk, z, line)
 	local was = chunk.tier or 0
 	if want ~= was then
 		local past = want > was and z / (1 + LOD_SLACK) or z * (1 + LOD_SLACK)
-		if (past > line and 1 or 0) ~= want then want = was end
+		if (past > line) ~= (want == 1) then want = was end
 	end
 	chunk.tier = want
 	return want
@@ -948,13 +911,8 @@ local function DrawCell(cell, z, dense)
 			local chunk = list[i]
 			local im
 			if dense then im = chunk.denseMesh else im = chunk.mesh end
-			if im and Depth(chunk.cx, chunk.cy, chunk.cz, chunk.R) then
-				if dense then
-					tally.dense = tally.dense + 1
-				else
-					tally.lod0 = tally.lod0 + 1
-				end
-				im:Draw()
+			if Depth(chunk.cx, chunk.cy, chunk.cz, chunk.R) then
+				if dense then Blit(im, "dense") else Blit(im, "lod0") end
 			end
 		end
 		return
@@ -963,50 +921,26 @@ local function DrawCell(cell, z, dense)
 	local near = z - cell.R
 	if near > zVis[LEVELS] then return end
 	if near > zVis[FAR_LEVEL - 1] then
-		if cell.far == nil or cell.farDense == nil or cell.farStale then LazyFar(cell) end
+		if cell.farStale or not cell.far or not cell.farDense then LazyFar(cell) end
 		local far
 		if dense then far = cell.farDense else far = cell.far end
-		if far == nil then return end
-		if far then
-			if dense then
-				tally.farDense = tally.farDense + 1
-			else
-				tally.far = tally.far + 1
-			end
-			far:Draw()
-		end
+		if dense then Blit(far, "farDense") else Blit(far, "far") end
 		return
 	end
 
 	local line = zVis[TIER_MIN - 1]
 	for i = 1, #list do
 		local chunk = list[i]
-		local im
-		if dense then im = chunk.denseMesh or chunk.denseLod1 else im = chunk.mesh or chunk.lod1 end
-		if im then
+		local full, thin
+		if dense then full, thin = chunk.denseMesh, chunk.denseLod1 else full, thin = chunk.mesh, chunk.lod1 end
+		if full or thin then
 			local cz = Depth(chunk.cx, chunk.cy, chunk.cz, chunk.R)
 			if cz and cz - chunk.R <= chunk.dia * kpx then
 				if Tier(chunk, cz, line) == 1 then
 					if chunk.lod1 == nil or chunk.denseLod1 == nil or chunk.lodStale then LazyTier(chunk) end
-					if dense then im = chunk.denseLod1 else im = chunk.lod1 end
-					if im then
-						if dense then
-							tally.lodDense = tally.lodDense + 1
-						else
-							tally.lod1 = tally.lod1 + 1
-						end
-						im:Draw()
-					end
+					if dense then Blit(chunk.denseLod1, "lodDense") else Blit(chunk.lod1, "lod1") end
 				else
-					if dense then im = chunk.denseMesh else im = chunk.mesh end
-					if im then
-						if dense then
-							tally.dense = tally.dense + 1
-						else
-							tally.lod0 = tally.lod0 + 1
-						end
-						im:Draw()
-					end
+					if dense then Blit(chunk.denseMesh, "dense") else Blit(chunk.mesh, "lod0") end
 				end
 			end
 		end
@@ -1134,7 +1068,7 @@ EvilFungus.DrawPass("EvilFungusRender", function(main)
 	for i = #vis, visCount + 1, -1 do
 		vis[i], visZ[i] = nil, nil
 	end
-	tally.cells = tally.cells + visCount
+	tally.cells = visCount
 
 	render.SetMaterial(DENSE)
 	for i = 1, visCount do
@@ -1148,10 +1082,7 @@ EvilFungus.DrawPass("EvilFungusRender", function(main)
 			local im = chunk.webMesh
 			if im then
 				local z = Depth(chunk.cx, chunk.cy, chunk.cz, chunk.R)
-				if z and (not framed or z - chunk.R <= MAX_RANGE) then
-					tally.webs = tally.webs + 1
-					im:Draw()
-				end
+				if z and (not framed or z - chunk.R <= MAX_RANGE) then Blit(im, "webs") end
 			end
 		end
 	end
@@ -1175,7 +1106,7 @@ hook.Add("HUDPaint", "EvilFungusCost", function()
 		("rebuilding mat  %.2f ms"):format(c.rebuild or 0),
 		("drawing mat     %.2f ms  (%d chunks, %d strands, %d settled)"):format(c.chunks or 0, chunks, strands, patches),
 		("drawing body    %.2f ms  (%d strands)"):format(c.body or 0, M.bodyDrawn or 0),
-		("meshes drawn    %d full, %d thin, %d far, %d web, %d body, %d dense"):format(tally.lod0, tally.lod1, tally.far, tally.webs, tally.body, tally.dense + tally.lodDense + tally.farDense + tally.bodyDense),
+		("meshes drawn    %d full, %d thin, %d far, %d web, %d body, %d dense (any tier)"):format(tally.lod0, tally.lod1, tally.far, tally.webs, tally.body, tally.dense + tally.lodDense + tally.farDense + tally.bodyDense),
 		("cells in view   %d of %d%s"):format(tally.cells, cellCountAll, framed and "" or "  (no view culling)"),
 		("sleepers        %.2f ms"):format(c.sleepers or 0),
 		("synced          %d of %d nodes"):format(M.count or 0, GetGlobal2Int(EvilFungus.NODES_VAR, 0)),
