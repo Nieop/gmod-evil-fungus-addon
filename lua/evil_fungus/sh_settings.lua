@@ -29,12 +29,14 @@ EvilFungus.SETTINGS = {
 		help = "How fast fire catches, spreads through it and burns it away. At 1 it burns as it always has. Lower is slower and often leaves most of the mat behind, higher is quicker. At 0 it never catches fire, though bullets and explosions still cut and blow holes in it" },
 	{ name = "burn_max", default = 60, min = 0, max = 5000, decimals = 0, label = "Fire limit",
 		help = "Most strands one fire can burn away. Everything a fire spreads to from where it first caught counts against it, and once it's used up the flames stop spreading and just burn out. At 0 a fire can take the whole mat" },
-	{ name = "dense", default = 1, min = 0, max = 1, label = "Hardened strands",
+	{ name = "dense", default = 0, min = 0, max = 1, label = "Hardened strands",
 		help = "Strands torn out, or left standing right next to one that was, harden into dense ones: they cost more body to grow from and barely take hits or fire. At 0 nothing new turns dense, though strands already dense stay that way until the map reloads" },
 	{ name = "eat_props", default = 1, min = 0, max = 1, label = "Eats plants and bodies",
 		help = "Plants, fruit, meat and bodies left on the mat get eaten" },
 	{ name = "aggression", default = 1, min = 0, max = 20, decimals = 2, label = "Aggression",
 		help = "How far off it feels footsteps, how long it keeps after someone and how fast it grows and flows at them. At 0 it never notices anyone" },
+	{ name = "relentless", default = 0, min = 0, max = 1, label = "Relentless",
+		help = "It never stops for anything but the chase: no tending a sleeper, no trips to eat what it finds, no sitting still. At 1 it only ever goes after what it notices or wanders on, and picks a new spot as soon as it gets there" },
 	{ name = "smell", default = 0, min = 0, max = 4000, decimals = 0, label = "Smell",
 		help = "How far off the mat it smells people and animals breathing and goes for where they are. Running and being hurt carry further, walls stop it. At 0 it only feels what walks on it" },
 	{ name = "vibration", default = 0, min = 0, max = 4000, decimals = 0, label = "Vibration",
@@ -71,7 +73,7 @@ EvilFungus.SETTINGS = {
 		help = "Runs the fungus faster or slower than the game: growth, flow, sensing, putting people under and consuming them" },
 	{ name = "max_nodes", default = 2500, min = 200, max = 15000, decimals = 0, label = "Mat size",
 		help = "Most strands all the fungus on the map can lay together before it stops spreading" },
-	{ name = "settle", default = 1, min = 0, max = 1, label = "Settled mat",
+	{ name = "settle", default = 0, min = 0, max = 1, label = "Settled mat",
 		help = "Quiet stretches of mat fold into big patches that count as one strand, so it can cover far more ground. They unfold when anything gets close" },
 	{ name = "hurtilizer", default = 0, min = 0, max = 1, decimals = 2, label = "Hurtilizer",
 		help = "Debug. Above 0 it ignores body, growth cost, flow and the mat size and just keeps spreading over everything, faster the higher it goes, and settles with no wait, Settled mat or not. Keeps at most 5000 unsettled strands at once" },
@@ -107,4 +109,9 @@ end
 
 function EvilFungus.TimeScale()
 	return EvilFungus.Settings:Get("time_scale")
+end
+
+-- True when it should only ever chase or wander, never stop for anything else.
+function EvilFungus.Relentless()
+	return EvilFungus.Setting("relentless") > 0
 end

@@ -43,10 +43,9 @@ local GOAL_GRACE = 0.2
 local GOAL_SAME = 28
 local AIR_GRACE = 3
 -- A strand that has just been fed is not bare for good, and the flat grace is far shorter than it takes body to
--- crawl out along a long mat. Both of those buy the goal time before it is judged a scrap; TRANSIT_WAIT keeps the
--- wait bounded so a strand nothing actually reaches still goes.
+-- crawl out along a long mat. Both of those buy the goal time before it is judged a scrap; the goal only moves on
+-- once nothing on the mat can reach the strand at all.
 local FED_HOLD = 0.5
-local TRANSIT_WAIT = 15
 -- How far from a spot to look for a strand the body can feed before falling back to the whole mat.
 local FEED_SCAN = 96
 -- A goal parked on settled mat wakes its own patch rather than waiting for the rouse pass to hear something stir
@@ -60,6 +59,9 @@ local WANDER_TRIES = 6
 local PATROL_CHANCE = 0.3
 local PATROL_NODES = 40
 local ARRIVE = 32
+-- How long it waits before taking the next spot after reaching one, so a target picked where it already stands
+-- isn't re-traced every tick.
+local RELENTLESS_STEP = 1
 local REST_TIME = { 2, 5 }
 local LOSE_TIME = 8
 local NEAR_GOAL = 96
@@ -197,6 +199,7 @@ function ENT:Initialize()
 	self.Parts, self.Bias, self.ReachTurn = {}, {}, 0
 	self.NextDecide = 0
 	self.TargetUntil = 0
+	self.NextMove = 0
 	self.Claimed = {}
 	self.Costs, self.CostReport, self.CostSince = {}, {}, now
 	self:InitFeel()
@@ -310,16 +313,24 @@ end
 
 -- The goal is kept honest here as the mat changes underfoot: a strand cut loose from the body, too thin to plant
 -- from, or a settled patch standing where its strands should be is judged here, not left for growth to trip over.
--- It starts with how long the body still needs to crawl along the mat to reach a strand: the distance field is
--- measured over the mat from every strand still carrying body, at the rate Flow pushes mass, so it is the honest
--- answer to "is something on its way?". Nil when no strand with body can reach it at all.
-function ENT:Transit(node)
-	local d = self.Dist and self.Dist[node]
-	if not d or d <= 0 then return end
-	local rate = FLOW * EvilFungus.Setting("flow_speed")
-	if self.Hunting then rate = rate * (0.5 + 0.5 * EvilFungus.Setting("aggression")) end
-	if rate <= 0 then return end
-	return d / rate
+-- What a strand costs the body to crawl along: thicker strands are cheaper, heat and fire make one dearer. The
+-- flow field and the search for where the body is coming from both measure distance this way, so they agree.
+local function EdgeCost(mat, e, now)
+	if e.a.burn or e.b.burn then return BURN_COST end
+	local heat = math.max(e.a.heat or 0, e.b.heat or 0)
+	return e.len / mat:Conductance(e, now) * (1 + heat * HEAT_COST)
+end
+
+-- Whether body on the mat can crawl out to a strand at all: a shortest-path search runs out from it over the same
+-- cost the flow field uses and stops at the first piece actually carrying body. Only a strand nothing can reach
+-- is one the goal is allowed to leave.
+function ENT:Reachable(node, now)
+	now = now or CurTime()
+	local mat = self.Mat
+	local _, found = mat:Distances({ [node] = 0 },
+		function(e) return EdgeCost(mat, e, now) end, nil,
+		function(n) return n ~= node and mat.full[n] and not n.dead end)
+	return found and true or nil
 end
 
 -- What a strand must hold before it can plant from it: the price of the strand, plus a sliver left over. Growing
@@ -354,12 +365,14 @@ function ENT:Demerge(node, now)
 	return true
 end
 
--- The nearest strand that can actually put out a new one, searched from the goal so the mat keeps working the
--- same side of the prey. mat.full holds exactly the strands carrying body, so the scan stays on that set.
+-- The nearest strand that can actually put out a new one. It is ranked by closeness to the target, not to the
+-- strand the goal was left on: when the body has no choice but to plant from wherever the mass is, the strand
+-- nearest the prey is the one that saves the most travel, while ranking from the old goal drags the pick back the
+-- way the body just came. mat.full holds exactly the strands carrying body, so the scan stays on that set.
 function ENT:GrowFrom(node, now)
 	local body = now and self:Connected(now)
 	local best, bestD2, spare, spareD2
-	local px, py, pz = node.x, node.y, node.z
+	local px, py, pz = (self.Target or node.pos):Unpack()
 	for other in pairs(self.Mat.full) do
 		if other ~= node and self:CanPlant(other) and not other.dead and not other.burn and not other.heat then
 			local dx, dy, dz = other.x - px, other.y - py, other.z - pz
@@ -432,10 +445,11 @@ function ENT:Leftover(node, now)
 			self.GoalAt, self.GoalSince = nil, nil
 			return nil
 		end
-		-- Nothing here to grow from. Body still crawling out to it, or a neighbour clump just fed, earns the wait;
-		-- once nothing is on its way the goal steps to the nearest strand that can actually grow.
-		local eta = self:Transit(node)
-		if eta and now - node.sat < math.min(eta, TRANSIT_WAIT) then return node end
+		-- Nothing here to grow from, but the strand is still the fungus's own: as long as body on the mat can still
+		-- reach it, the goal field is what pulls that mass here, so the pick stays put and growth resumes the moment
+		-- the body arrives. Jumping to the nearest strand that already holds body would abandon the length of mat
+		-- that has already been grown toward the target. Only a strand nothing can reach is let go.
+		if self:Reachable(node, now) then return node end
 		if now - (node.fed or -math.huge) < FED_HOLD then return node end
 		local grow = self:GrowFrom(node, now)
 		if grow then
@@ -600,6 +614,8 @@ function ENT:Decide(now)
 	if next(self.Mat.air) and now - (self.TunnelAt or -math.huge) > AIR_HOLD then self:Retract() end
 
 	local prey, node = self.Prey, self.PreyNode
+	-- Only ever chase or wander: nothing that would otherwise hold it still.
+	local relentless = EvilFungus.Relentless()
 	local memory = LOSE_TIME * math.max(0.25, EvilFungus.Setting("aggression")) / EvilFungus.TimeScale()
 	local known = IsValid(prey) and (self:Touches(prey) or self.Smelled == prey)
 	local still = IsValid(prey) and node and not node.dead and self:Perceivable(prey, known)
@@ -607,6 +623,9 @@ function ENT:Decide(now)
 	if still and not self.Hunting and prey:IsPlayer() then self.Mind:Watch(prey, "outrun", 1) end
 	if not self.Hunting then
 		self.Prey, self.PreyNode, self.PreyFrom, self.Eating = nil, nil, nil, nil
+	end
+	if relentless then
+		self.Eating, self.Resting, self.Carrion = nil, false, nil
 	end
 	for ent, t in pairs(self.Threads) do
 		if now - t.at >= memory or t.node.dead or not self:Perceivable(ent, t.smelled) then self.Threads[ent] = nil end
@@ -620,20 +639,20 @@ function ENT:Decide(now)
 	end
 
 	local goal
-	self.Tending = not self.Hunting and self:Patient() or nil
+	self.Tending = not self.Hunting and not relentless and self:Patient() or nil
 	if self.Hunting then
 		self.Target = known and self:Lead(prey, now) or self.PreyFrom or node.pos
-		-- Nearest to the prey, but only among strands the body is joined to. A scrap cut off from the mat can lie
+		-- Nearest to the prey, but only among strands the body is joined to: a scrap cut off from the mat can lie
 		-- nearer without ever being fed, so aiming at it makes no progress and the cross sits there.
-		goal = self:FeedNear(self.Target, now, true) or self:Closest(self.Target, true) or node
-		goal = self:Around(goal, now)
-		-- A strand can still be too thin to plant from even on the body; that is judged here rather than left for
-		-- the roam branch to find, since on the hunt the goal is pinned to whatever is nearest the prey. Leftover
-		-- can cull the strand it was handed and answer with none, so the pick falls back on the one the mat stands
-		-- on: there is always a goal while there is a mat.
-		if not self:Leftover(goal, now) then
-			goal = self:FeedNear(self.Target, now, true) or self:Closest(self.Target, true) or node
+		local nearest = function()
+			return self:FeedNear(self.Target, now, true) or self:Closest(self.Target, true) or node
 		end
+		goal = self:Around(nearest(), now)
+		-- A strand on the body can still be too thin to plant from, and the hunt pins the goal to whatever is
+		-- nearest the prey, so Leftover has the last word: it steps off a starved tip onto the nearest strand
+		-- that can actually grow. It answers none only when it culls the strand or splits a settled patch into
+		-- real ones, and then the pick is made again.
+		goal = self:Leftover(goal, now) or nearest()
 		-- After Leftover, so it names the strand the goal ends up on and not the one it was moved off.
 		self.PreyNode = goal
 	elseif self.Tending then
@@ -642,7 +661,7 @@ function ENT:Decide(now)
 		self.GoalStale = true
 	else
 		local was = self.Carrion
-		local body = not self.Limit and self:Scavenge(now)
+		local body = not relentless and not self.Limit and self:Scavenge(now)
 		if body then
 			local pos = body:GetPos()
 			if body ~= was or not self.Target or self.Target:DistToSqr(pos) > ARRIVE * ARRIVE then self.GoalStale = true end
@@ -652,7 +671,14 @@ function ENT:Decide(now)
 			self.Target, self.Lure, self.Resting, self.GoalStale = self.Lure, nil, false, true
 			self.TargetUntil = now + math.Rand(WANDER_TIME[1], WANDER_TIME[2])
 		end
-		if not self.Target or now >= self.TargetUntil then self:PickTarget(now) end
+		-- Relentless never lets it settle: once the goal is reached, it picks the next spot, a beat later so a
+		-- failed pick does not re-trace every tick.
+		local arrived = relentless and self.Target and self.Goal
+			and self.Goal.pos:Distance(self.Target) < ARRIVE and now >= self.NextMove
+		if not self.Target or now >= self.TargetUntil or arrived then
+			self:PickTarget(now)
+			self.NextMove = now + RELENTLESS_STEP
+		end
 		goal = self.Goal
 		-- A goal left on a piece that has since drained or been cut loose can never be fed again, so it is re-picked
 		-- even when nothing else has marked it stale.
@@ -661,7 +687,8 @@ function ENT:Decide(now)
 			self.GoalStale = false
 		end
 		goal = self:Around(goal, now)
-		if not body and not self.Resting and goal and goal.m > GROW_MASS and goal.pos:Distance(self.Target) < ARRIVE then
+		if not body and not relentless and not self.Resting and goal
+			and goal.m > GROW_MASS and goal.pos:Distance(self.Target) < ARRIVE then
 			self.Resting = true
 			self.TargetUntil = math.min(self.TargetUntil, now + math.Rand(REST_TIME[1], REST_TIME[2]))
 		end
@@ -675,11 +702,7 @@ function ENT:Decide(now)
 	local mat = self.Mat
 	local left, reached = 0, {}
 	for _ in pairs(mat.full) do left = left + 1 end
-	self.Dist = mat:Distances(sources, function(e)
-		if e.a.burn or e.b.burn then return BURN_COST end
-		local heat = math.max(e.a.heat or 0, e.b.heat or 0)
-		return e.len / mat:Conductance(e, now) * (1 + heat * HEAT_COST)
-	end, nil,
+	self.Dist = mat:Distances(sources, function(e) return EdgeCost(mat, e, now) end, nil,
 		function(node)
 			if not mat.full[node] or reached[node] then return false end
 			reached[node] = true
@@ -703,7 +726,7 @@ function ENT:Errands()
 			if goal then list[#list + 1] = { key = ent, goal = goal, target = target, want = WANT.felt } end
 		end
 	end
-	if self.Hunting then
+	if self.Hunting and not EvilFungus.Relentless() then
 		local s = self:Patient()
 		if s then list[#list + 1] = { key = s.rag, goal = s.nest, want = WANT.nest } end
 	end

@@ -424,7 +424,7 @@ EvilFungus.DrawPass("EvilFungusSleepers", function()
 	for _, rag in ipairs(sleepers) do
 		local d2 = IsValid(rag) and rag:GetPos():DistToSqr(eye)
 		local stage = d2 and rag:GetNW2Int(EvilFungus.STAGE_VAR, 0)
-		local dense = rag:GetNW2Bool(EvilFungus.DENSE_VAR, false)
+		local dense = d2 and rag:GetNW2Bool(EvilFungus.DENSE_VAR, false) or false
 		local bucket = dense and denseShapes or shapes
 		if d2 and d2 < RANGE * RANGE and (stage == HOST or stage == SPENT) then
 			local c = Cache(rag)

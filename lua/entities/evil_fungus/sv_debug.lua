@@ -102,11 +102,11 @@ function ENT:DebugDraw(now)
 		debugoverlay.EntityTextAtPosition(at, 5, ("goal  body %.2f  air %s  felt %s  edges %d  held %.1f"):format(
 			goal.m, goal.air and "yes" or "no", goal.felt and "yes" or "no", #goal.edges,
 			goal.sat and math.max(0, CurTime() - goal.sat) or 0), life, TARGET)
-		local eta = self.Transit and self:Transit(goal)
+		local reach = self:Reachable(goal)
 		local d = self.Dist and self.Dist[goal]
-		debugoverlay.EntityTextAtPosition(at, 6, ("flow  dist %s  eta %s  fed %s"):format(
+		debugoverlay.EntityTextAtPosition(at, 6, ("flow  dist %s  body %s  fed %s"):format(
 			d and ("%.0f"):format(d) or "none",
-			eta and ("%.1fs"):format(eta) or "-",
+			reach and "on its way" or "unreachable",
 			goal.fed and ("%.2fs ago"):format(now - goal.fed) or "no"), life, TARGET)
 	end
 end

@@ -472,7 +472,7 @@ function ENT:Feed(ent, node, dt)
 	end
 
 	if m < GRAB_MIN then return end
-	if ent == self.Prey then self.Eating = true end
+	if ent == self.Prey and not EvilFungus.Relentless() then self.Eating = true end
 	local dose = dt / math.max(0.1, EvilFungus.Setting("sleep_time")) * math.Clamp(m / DOSE_MASS, 0.5, 2)
 	if EvilFungus.Sedate(ent, dose, self) and ent == self.Prey then self.Eating = nil end
 end
@@ -516,7 +516,7 @@ function ENT:Digest(ent, node, dt)
 		EvilFungus.Sleep.Wrap(ent, self)
 		return
 	end
-	if ent == self.Prey then self.Eating = true end
+	if ent == self.Prey and not EvilFungus.Relentless() then self.Eating = true end
 
 	if not ent.EvilFungusFood then
 		ent.EvilFungusFood = math.Clamp(Kilos(ent) * FOOD_PER_KG, FOOD_VALUE[1], FOOD_VALUE[2])
