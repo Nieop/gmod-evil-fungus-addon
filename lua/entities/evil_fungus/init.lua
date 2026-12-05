@@ -322,15 +322,25 @@ local function EdgeCost(mat, e, now)
 end
 
 -- Whether body on the mat can crawl out to a strand at all: a shortest-path search runs out from it over the same
--- cost the flow field uses and stops at the first piece actually carrying body. Only a strand nothing can reach
--- is one the goal is allowed to leave.
-function ENT:Reachable(node, now)
+-- cost the flow field uses and stops at the first piece actually carrying body. The first answer is whether the
+-- strand's own lobe can reach it; flow is split per target, so another lobe's body will not come this way however
+-- close it looks on the graph, and the second answer says whether anything at all can.
+function ENT:Reachable(node, now, lobe)
 	now = now or CurTime()
-	local mat = self.Mat
-	local _, found = mat:Distances({ [node] = 0 },
+	local mat, lobeOf = self.Mat, self.LobeOf
+	local mine, anywhere = false, false
+	mat:Distances({ [node] = 0 },
 		function(e) return EdgeCost(mat, e, now) end, nil,
-		function(n) return n ~= node and mat.full[n] and not n.dead end)
-	return found and true or nil
+		function(n)
+			if n == node or not mat.full[n] or n.dead then return false end
+			anywhere = true
+			if not lobe or (lobeOf and lobeOf[n] == lobe) then
+				mine = true
+				return true
+			end
+			return false
+		end)
+	return mine, anywhere
 end
 
 -- What a strand must hold before it can plant from it: the price of the strand, plus a sliver left over. Growing
@@ -368,19 +378,27 @@ end
 -- The nearest strand that can actually put out a new one. It is ranked by closeness to the target, not to the
 -- strand the goal was left on: when the body has no choice but to plant from wherever the mass is, the strand
 -- nearest the prey is the one that saves the most travel, while ranking from the old goal drags the pick back the
--- way the body just came. mat.full holds exactly the strands carrying body, so the scan stays on that set.
-function ENT:GrowFrom(node, now)
+-- way the body just came. Given a lobe, only that lobe's strands are considered: a strand in another lobe is
+-- fed by a different target's share of the flow, so hopping onto it hands the goal to someone else's route.
+function ENT:GrowFrom(node, now, lobe)
 	local body = now and self:Connected(now)
-	local best, bestD2, spare, spareD2
+	local lobeOf = self.LobeOf
+	local best, bestD2, spare, spareD2, near, nearD2
 	local px, py, pz = (self.Target or node.pos):Unpack()
 	for other in pairs(self.Mat.full) do
 		if other ~= node and self:CanPlant(other) and not other.dead and not other.burn and not other.heat then
 			local dx, dy, dz = other.x - px, other.y - py, other.z - pz
 			local d2 = dx * dx + dy * dy + dz * dz
 			if not spareD2 or d2 < spareD2 then spare, spareD2 = other, d2 end
-			if body and body[other] and (not bestD2 or d2 < bestD2) then best, bestD2 = other, d2 end
+			if body and body[other] then
+				if not bestD2 or d2 < bestD2 then best, bestD2 = other, d2 end
+				if lobe and lobeOf and lobeOf[other] == lobe and (not nearD2 or d2 < nearD2) then
+					near, nearD2 = other, d2
+				end
+			end
 		end
 	end
+	if lobe and lobeOf then return near end
 	return best or spare
 end
 
@@ -445,19 +463,26 @@ function ENT:Leftover(node, now)
 			self.GoalAt, self.GoalSince = nil, nil
 			return nil
 		end
-		-- Nothing here to grow from, but the strand is still the fungus's own: as long as body on the mat can still
-		-- reach it, the goal field is what pulls that mass here, so the pick stays put and growth resumes the moment
-		-- the body arrives. Jumping to the nearest strand that already holds body would abandon the length of mat
-		-- that has already been grown toward the target. Only a strand nothing can reach is let go.
-		if self:Reachable(node, now) then return node end
+		-- Nothing here to grow from, but the strand is still the fungus's own: while body in its own part of the mat
+		-- can still reach it, the goal field is what pulls that mass here, so the pick stays put and growth resumes
+		-- the moment the body arrives. Another lobe's body does not count: flow is split per target, so mass sitting
+		-- in a different lobe's basin is never coming this way however close it looks on the graph.
+		local lobe = self.LobeOf and self.LobeOf[node]
+		local mine, anywhere = self:Reachable(node, now, lobe)
+		if mine then return node end
 		if now - (node.fed or -math.huge) < FED_HOLD then return node end
-		local grow = self:GrowFrom(node, now)
+		-- Only a strand of its own lobe is a fair jump: another lobe's strand is fed by that target's share of
+		-- the flow, so hopping onto it would hand the goal to someone else's route.
+		local grow = self:GrowFrom(node, now, lobe)
 		if grow then
 			self.GoalAt, self.GoalSince = nil, nil
 			self.GoalStale = true
 			return grow
 		end
-		-- Not a strand with body anywhere on the mat: the scrap really is all there is, so it goes.
+		-- Nothing of its own can grow or reach it. A strand another lobe can reach stays as it is: it may be the
+		-- bridge that lobe's route runs over, and pulling it out would cut that route. Only a strand nothing on
+		-- the mat can reach at all goes.
+		if anywhere then return node end
 		self.Mat:Remove(node)
 		self.GoalAt, self.GoalSince = nil, nil
 		self.GoalStale = true
@@ -753,6 +778,7 @@ function ENT:Lobes(goal, want)
 		end
 	end
 	self.Sources = sources
+	self.LobeOf = owner
 	return sources, owner
 end
 
