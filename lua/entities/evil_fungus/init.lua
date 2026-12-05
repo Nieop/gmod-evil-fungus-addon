@@ -79,10 +79,6 @@ local WEAVE_MAX = 30
 local WEAVE_BUDGET = 240
 local DEBT_CAP = 3
 local SPROUTS_PER_TICK = 48
-local OVERGROW_EXTRA = 48
-local BUD_TRIES = 8
-local OVERGROW_SPINS = 400
-local OVERGROW_CAP = 5000
 local FLOW_SUBSTEPS = 4
 local MIN_DECIDE = 0.08
 local SPORE_BODY = 80
@@ -121,7 +117,7 @@ local PRESENCE_REACH = 320
 
 -- However fast it's told to run, the whole map only lays so many strands a tick.
 hook.Add("Tick", "EvilFungusSprouts", function()
-	EvilFungus.SproutsLeft = SPROUTS_PER_TICK + math.ceil(EvilFungus.Setting("hurtilizer") * OVERGROW_EXTRA)
+	EvilFungus.SproutsLeft = SPROUTS_PER_TICK
 end)
 
 -- Every strand on the map, all fungus together, since it's all one fungus.
@@ -343,8 +339,7 @@ function ENT:Reachable(node, now, lobe)
 end
 
 -- What a strand must hold before it can plant from it: the price of the strand, plus a sliver left over. Growing
--- off a dense strand costs more than off a plain one, so the price is the real gate; hurtilizer makes both free,
--- leaving only the reserve.
+-- off a dense strand costs more than off a plain one, so the price is the real gate.
 function ENT:CanPlant(node)
 	return node.m > self:GrowCost(node.dense) + PLANT_RESERVE
 end
@@ -976,10 +971,8 @@ function ENT:Sprout(from, dir, opts)
 	return node
 end
 
--- What one plant costs in body. Zero when hurtilizer is on, which makes the mat grow free. A dense strand
--- costs DENSE_GROW_COST instead, up to DENSE_COST_MAX.
+-- What one plant costs in body. A dense strand costs DENSE_GROW_COST instead, up to DENSE_COST_MAX.
 function ENT:GrowCost(dense)
-	if EvilFungus.Setting("hurtilizer") > 0 then return 0 end
 	local setting = EvilFungus.Setting("grow_cost")
 	if dense then return math.min(DENSE_GROW_COST * setting, DENSE_COST_MAX) end
 	return GROW_COST * setting
@@ -1022,12 +1015,6 @@ function ENT:Opened(node)
 	if self.Open and node then Open(self.Open, node) end
 end
 
-local function Heading(node)
-	local ang = node.normal:Angle()
-	local a = (node.tries or 0) / BUD_TRIES * math.pi * 2 + math.Rand(-0.3, 0.3)
-	return ang:Right() * math.cos(a) + ang:Up() * math.sin(a)
-end
-
 function ENT:Sow(from, dir, now)
 	if (EvilFungus.SproutsLeft or 0) <= 0 or from.burn or from.heat or from.air then return end
 	EvilFungus.SproutsLeft = EvilFungus.SproutsLeft - 1
@@ -1035,34 +1022,6 @@ function ENT:Sow(from, dir, now)
 	if not node then return end
 	self:Meet(node, now)
 	return node
-end
-
-function ENT:Overgrow(now)
-	local open = self.Open
-	if not open then
-		open = { list = {}, at = {} }
-		self.Open = open
-		for _, node in pairs(self.Mat.nodes) do Open(open, node) end
-	end
-	if EvilFungus.Strands() - EvilFungus.Settled() >= OVERGROW_CAP then return end
-	local mat, spins = self.Mat, 0
-	while (EvilFungus.SproutsLeft or 0) > 0 and #open.list > 0 and spins < OVERGROW_SPINS do
-		spins = spins + 1
-		local node = open.list[math.random(#open.list)]
-		if node.dead or node.air or node.burn then
-			Close(open, node)
-		else
-			local dir = Heading(node)
-			local made = not mat:Covered(node.pos + dir * Mat.FELT, node.normal) and self:Sow(node, dir, now)
-			if self.Absorbed then return end
-			if made then
-				Open(open, made)
-			else
-				node.tries = (node.tries or 0) + 1
-				if node.tries >= BUD_TRIES then Close(open, node) end
-			end
-		end
-	end
 end
 
 -- There is only one fungus. Two mats that touch recognise each other and carry on as one.
@@ -1107,10 +1066,6 @@ end
 
 function ENT:Spread(dt, now)
 	local mat = self.Mat
-	if EvilFungus.Setting("hurtilizer") > 0 then
-		self:Overgrow(now)
-		return
-	end
 	self.Open = nil
 	if self.Body < MIN_BODY then return end
 	local speed = EvilFungus.Setting("grow_speed")

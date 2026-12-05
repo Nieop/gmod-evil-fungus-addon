@@ -4,8 +4,8 @@ local Mat = EvilFungus.Mat
 -- a plain switch so it can be made optional again without digging the gate back out of the fold loop.
 local SETTLE = true
 
-local FOLD_INTERVAL = { 2, 0.5 }
-local FOLDS = { 12, 128 }
+local FOLD_INTERVAL = 2
+local FOLDS = 12
 local AGE = 30
 local GROW_MASS = 1
 local WAKE_RADIUS = 128
@@ -90,11 +90,10 @@ local function Flat(list)
 end
 
 function ENT:Settling(now)
-	local hurt = EvilFungus.Setting("hurtilizer")
-	if hurt <= 0 and not SETTLE then return end
+	if not SETTLE then return end
 	if now < (self.NextFold or 0) then return end
-	self.NextFold = now + Lerp(hurt, FOLD_INTERVAL[1], FOLD_INTERVAL[2])
-	local age, most = AGE * (1 - hurt), math.Round(Lerp(hurt, FOLDS[1], FOLDS[2]))
+	self.NextFold = now + FOLD_INTERVAL
+	local age, most = AGE, FOLDS
 	local mat = self.Mat
 	local groups, blocked = {}, {}
 	for _, node in pairs(mat.nodes) do

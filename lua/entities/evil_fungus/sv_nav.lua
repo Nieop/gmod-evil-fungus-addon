@@ -641,7 +641,7 @@ function ENT:Navigate(goal, now)
 	-- The search and the probes each have their own setting; either one on is enough to go looking for a way
 	-- round. With the search off, being stuck goes straight to the probes.
 	local searching, probing = EvilFungus.Setting("pathfinding") > 0, EvilFungus.Setting("nav_probes") > 0
-	if not target or self.Tending or (self.Hunting and (self.Tunnel or 0) > 0) or EvilFungus.Setting("hurtilizer") > 0
+	if not target or self.Tending or (self.Hunting and (self.Tunnel or 0) > 0)
 		or not searching and not probing then
 		self.Plan, self.NavAt, self.NavSince, self.NavKey = nil, nil, nil, nil
 		self:DropRoute()
