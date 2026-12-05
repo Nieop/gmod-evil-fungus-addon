@@ -14,8 +14,9 @@ end
 
 local MAT = Skin("evil_fungus_fiber", "evil_fungus/fiber", "[.3 .28 .24]")
 local FLESH = Skin("evil_fungus_flesh", "evil_fungus/flesh", "[.75 .7 .72]")
-local DENSE = Skin("evil_fungus_dense", "evil_fungus/dense", "[.22 .19 .16]")
--- The dense skin is grey stone, so its vertex colours are pulled down into the mat's dark brown-red.
+-- The hardened skin reuses HL2's cave rock wall instead of shipping a dense texture of its own.
+local DENSE = Skin("evil_fungus_dense", "nature/rockwall_cave02a_dx8", "[.22 .19 .16]")
+-- The rock wall is grey stone, so its vertex colours are pulled down into the mat's dark brown-red.
 local DENSE_TINT = { 0.62, 0.34, 0.26 }
 
 local LEVELS = 15
