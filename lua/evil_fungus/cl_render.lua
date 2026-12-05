@@ -66,6 +66,9 @@ local WEB_FACING = 0.5
 local WEB_LIFT = 0.5
 local WEB_VARIANTS = 4
 local WEB_INSET = 0.004
+-- A chunk stops drawing its own sheets, and the cell draws one merged mesh of them instead, once a sheet is
+-- narrower on screen than this many pixels. Purely a draw-call saving: the merged mesh holds the same quads.
+local WEB_MIN_PX = 12
 local VEIN_SHOWN = 4
 local VIEW_SLACK = 16
 local STALE_FRAMES = 2
@@ -147,13 +150,14 @@ for _, chunk in pairs(EvilFungus.Client and EvilFungus.Client.chunks or {}) do
 	if chunk.webMesh then chunk.webMesh:Destroy() end
 	if chunk.bodyMesh then chunk.bodyMesh:Destroy() end
 	if chunk.bodyDenseMesh then chunk.bodyDenseMesh:Destroy() end
-	chunk.mesh, chunk.lod1, chunk.denseMesh, chunk.denseLod1, chunk.webMesh, chunk.bodyMesh, chunk.bodyDenseMesh, chunk.bodyBuilt = nil, nil, nil, nil, nil, nil, nil, nil
+	chunk.mesh, chunk.lod1, chunk.denseMesh, chunk.denseLod1, chunk.webMesh, chunk.webSheets, chunk.bodyMesh, chunk.bodyDenseMesh, chunk.bodyBuilt = nil, nil, nil, nil, nil, nil, nil, nil, nil
 	EvilFungus.Client.Stale(chunk, 0)
 end
 for _, cell in pairs(EvilFungus.Client and EvilFungus.Client.cells or {}) do
 	if cell.far then cell.far:Destroy() end
 	if cell.farDense then cell.farDense:Destroy() end
-	cell.far, cell.farDense, cell.farStale = nil, nil, true
+	if cell.farWeb then cell.farWeb:Destroy() end
+	cell.far, cell.farDense, cell.farWeb, cell.farStale, cell.webStale = nil, nil, nil, true, true
 end
 for _, cell in pairs(EvilFungus.Client and EvilFungus.Client.bodyCells or {}) do
 	if cell.bodyMesh then cell.bodyMesh:Destroy() end
@@ -561,10 +565,12 @@ local function Build(chunk)
 	chunk.webMesh = BuildMesh(flat, WEB, "a settled chunk", function()
 		for _, web in ipairs(webs) do Lay(web) end
 	end)
+	-- The sheets the mesh was built from, so a cell can merge them into its own without re-tracing any of them.
+	chunk.webSheets = webs
 
 	local cell = chunk.cell
 	if cell then
-		cell.dirty, cell.farStale = true, true
+		cell.dirty, cell.farStale, cell.webStale = true, true, true
 	end
 	chunk.lodStale = true
 
@@ -645,6 +651,28 @@ local function LazyFar(cell)
 		for _, e in ipairs(dense) do Veiny(e, DENSE_TINT, 1) end
 	end) or false
 	cell.farStale = false
+end
+
+-- One merged mesh of every web sheet in a cell, drawn instead of a mesh per settled chunk once the sheets are
+-- too small on screen to tell apart. Same quads as the chunk meshes, so nothing looks different.
+local function LazyWeb(cell)
+	if SysTime() >= lazyStop then return end
+	local list, quads = {}, 0
+	for _, chunk in ipairs(CellList(cell)) do
+		local sheets = chunk.webSheets
+		if sheets then
+			for _, web in ipairs(sheets) do
+				if quads + web.quads > MAX_CHUNK_QUADS then break end
+				list[#list + 1] = web
+				quads = quads + web.quads
+			end
+		end
+	end
+	if cell.farWeb then cell.farWeb:Destroy() end
+	cell.farWeb = BuildMesh(quads, WEB, "a far settled cell", function()
+		for _, web in ipairs(list) do Lay(web) end
+	end) or false
+	cell.webStale = false
 end
 
 -- Only so long a frame goes on rebuilding the mat. Whatever's left waits for the next one.
@@ -846,7 +874,7 @@ local function Select(M)
 	table.sort(cells, function(a, b) return (a.bodyBuilt or -1) < (b.bodyBuilt or -1) end)
 end
 
-local tally = { frame = -1, lod0 = 0, lod1 = 0, far = 0, webs = 0, body = 0, cells = 0, dense = 0, lodDense = 0, farDense = 0, bodyDense = 0 }
+local tally = { frame = -1, lod0 = 0, lod1 = 0, far = 0, webs = 0, webFar = 0, body = 0, cells = 0, dense = 0, lodDense = 0, farDense = 0, bodyDense = 0 }
 
 -- Draws one mesh if there is one, and counts it under key for the cost readout.
 local function Blit(im, key)
@@ -1053,7 +1081,7 @@ EvilFungus.DrawPass("EvilFungusRender", function(main)
 		t = EvilFungus.Measure("rebuild", t)
 	end
 	if tally.frame ~= frame then
-		tally.frame, tally.lod0, tally.lod1, tally.far, tally.webs, tally.body, tally.cells, tally.dense, tally.lodDense, tally.farDense, tally.bodyDense = frame, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+		tally.frame, tally.lod0, tally.lod1, tally.far, tally.webs, tally.webFar, tally.body, tally.cells, tally.dense, tally.lodDense, tally.farDense, tally.bodyDense = frame, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	end
 	render.SetMaterial(MAT)
 	visCount = 0
@@ -1076,15 +1104,24 @@ EvilFungus.DrawPass("EvilFungusRender", function(main)
 		DrawCell(vis[i], visZ[i], true)
 	end
 	render.SetMaterial(WEB)
+	-- A sheet per chunk close up, one merged mesh per cell once a sheet is only a few pixels across, so a wide
+	-- settled field costs one draw call a cell instead of one a chunk. Same quads either way.
+	local nearWeb = framed and math.min(MAX_RANGE, 2 * WEB_HALF * pxPerUnit / WEB_MIN_PX) or 0
 	for i = 1, visCount do
-		local webs = vis[i].webs
-		for j = 1, #webs do
-			local chunk = webs[j]
-			local im = chunk.webMesh
-			if im then
-				local z = Depth(chunk.cx, chunk.cy, chunk.cz, chunk.R)
-				if z and (not framed or z - chunk.R <= MAX_RANGE) then Blit(im, "webs") end
+		local cell, z = vis[i], visZ[i]
+		if not framed or z - cell.R <= nearWeb then
+			local webs = cell.webs
+			for j = 1, #webs do
+				local chunk = webs[j]
+				local im = chunk.webMesh
+				if im then
+					local cz = Depth(chunk.cx, chunk.cy, chunk.cz, chunk.R)
+					if cz and (not framed or cz - chunk.R <= nearWeb) then Blit(im, "webs") end
+				end
 			end
+		elseif z - cell.R <= MAX_RANGE then
+			if cell.webStale or cell.farWeb == nil then LazyWeb(cell) end
+			Blit(cell.farWeb, "webFar")
 		end
 	end
 	t = EvilFungus.Measure("chunks", t)
@@ -1107,7 +1144,7 @@ hook.Add("HUDPaint", "EvilFungusCost", function()
 		("rebuilding mat  %.2f ms"):format(c.rebuild or 0),
 		("drawing mat     %.2f ms  (%d chunks, %d strands, %d settled)"):format(c.chunks or 0, chunks, strands, patches),
 		("drawing body    %.2f ms  (%d strands)"):format(c.body or 0, M.bodyDrawn or 0),
-		("meshes drawn    %d full, %d thin, %d far, %d web, %d body, %d dense (any tier)"):format(tally.lod0, tally.lod1, tally.far, tally.webs, tally.body, tally.dense + tally.lodDense + tally.farDense + tally.bodyDense),
+		("meshes drawn    %d full, %d thin, %d far, %d web, %d web far, %d body, %d dense (any tier)"):format(tally.lod0, tally.lod1, tally.far, tally.webs, tally.webFar, tally.body, tally.dense + tally.lodDense + tally.farDense + tally.bodyDense),
 		("cells in view   %d of %d%s"):format(tally.cells, cellCountAll, framed and "" or "  (no view culling)"),
 		("sleepers        %.2f ms"):format(c.sleepers or 0),
 		("synced          %d of %d nodes"):format(M.count or 0, GetGlobal2Int(EvilFungus.NODES_VAR, 0)),

@@ -56,6 +56,12 @@ local function Kilos(ent)
 	return kg
 end
 
+-- How much body a body is worth once it's been eaten all the way through. The setting scales the total, not
+-- the rate it flows in; consume_time still decides how long that takes.
+local function Yield(ent)
+	return math.Clamp(Kilos(ent) * FOOD_PER_KG, FOOD_VALUE[1], FOOD_VALUE[2]) * EvilFungus.Setting("body_yield")
+end
+
 local function Pose(rag, ent)
 	local vel = ent:GetVelocity()
 	for i = 0, rag:GetPhysicsObjectCount() - 1 do
@@ -298,7 +304,7 @@ local function Consume(s)
 	SetStage(s, CONSUMING)
 	if s.schedule then return end
 	s.schedule = Schedule(s.rag, s.corpse)
-	s.food = math.Clamp(Kilos(s.rag) * FOOD_PER_KG, FOOD_VALUE[1], FOOD_VALUE[2])
+	s.food = Yield(s.rag)
 	s.fed, s.progress, s.held = 0, 0, 0
 end
 
@@ -699,7 +705,7 @@ function EvilFungus.Wire(rag, at, span)
 	local node, colony = Nest(at)
 	if not node then return false end
 	local w = { rag = rag, at = at, span = span, schedule = Schedule(rag), progress = 0, fed = 0,
-		food = math.Clamp(Kilos(rag) * FOOD_PER_KG, FOOD_VALUE[1], FOOD_VALUE[2]) }
+		food = Yield(rag) }
 	Sleep.wired[rag] = w
 	rag:SetNW2Float(EvilFungus.SINCE_VAR, CurTime())
 	rag:SetNW2Float(EvilFungus.CONSUMED_VAR, 0)

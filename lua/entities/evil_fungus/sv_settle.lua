@@ -26,9 +26,9 @@ local ROUTE_WAKE = 64
 -- rim is short of the aim still opens.
 local TARGET_WAKE = 160
 -- Settled patches in a straight line on the same flat surface merge into runs of up to this many, and at
--- most so many runs are made a pass.
+-- most this many runs are made a pass.
 local RUN_MAX = 8
-local RUNS = { 8, 64 }
+local RUNS = 8
 local RUN_FLAT = 12
 local RUN_FACING = 0.95
 -- Only so many settled patches are looked at for merging in one pass; the cursor carries on next pass.
@@ -138,7 +138,7 @@ function ENT:Settling(now)
 		end
 	end
 	if folds > 0 then self.GoalStale = true end
-	self:Merging(now, stirring, age, math.Round(Lerp(hurt, RUNS[1], RUNS[2])))
+	self:Merging(now, stirring, age, RUNS)
 end
 
 local function GridKey(bucket, c)

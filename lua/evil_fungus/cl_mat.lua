@@ -8,12 +8,13 @@ if old then
 		if chunk.denseMesh then chunk.denseMesh:Destroy() end
 		if chunk.denseLod1 then chunk.denseLod1:Destroy() end
 		if chunk.webMesh then chunk.webMesh:Destroy() end
-		chunk.mesh, chunk.lod1, chunk.denseMesh, chunk.denseLod1, chunk.webMesh, chunk.count = nil, nil, nil, nil, nil, 0
+		chunk.mesh, chunk.lod1, chunk.denseMesh, chunk.denseLod1, chunk.webMesh, chunk.webSheets, chunk.count = nil, nil, nil, nil, nil, nil, 0
 	end
 	for _, cell in pairs(old.cells or {}) do
 		if cell.far then cell.far:Destroy() end
 		if cell.farDense then cell.farDense:Destroy() end
-		cell.far, cell.farDense = nil, nil
+		if cell.farWeb then cell.farWeb:Destroy() end
+		cell.far, cell.farDense, cell.farWeb = nil, nil, nil
 	end
 	for _, cell in pairs(old.bodyCells or {}) do
 		if cell.bodyMesh then cell.bodyMesh:Destroy() end
@@ -90,13 +91,14 @@ function M.DropChunk(chunk)
 	if chunk.denseMesh then chunk.denseMesh:Destroy() end
 	if chunk.denseLod1 then chunk.denseLod1:Destroy() end
 	if chunk.webMesh then chunk.webMesh:Destroy() end
-	chunk.mesh, chunk.lod1, chunk.denseMesh, chunk.denseLod1, chunk.webMesh = nil, nil, nil, nil, nil
+	chunk.mesh, chunk.lod1, chunk.denseMesh, chunk.denseLod1, chunk.webMesh, chunk.webSheets = nil, nil, nil, nil, nil, nil
 	local cell = chunk.cell
 	cell.chunks[chunk] = nil
-	cell.dirty, cell.farStale = true, true
+	cell.dirty, cell.farStale, cell.webStale = true, true, true
 	if next(cell.chunks) == nil then
 		if cell.far then cell.far:Destroy() end
 		if cell.farDense then cell.farDense:Destroy() end
+		if cell.farWeb then cell.farWeb:Destroy() end
 		M.cells[cell.key] = nil
 	end
 end
