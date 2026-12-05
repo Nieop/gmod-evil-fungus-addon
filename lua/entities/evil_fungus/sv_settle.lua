@@ -1,5 +1,9 @@
 local Mat = EvilFungus.Mat
 
+-- Settled mat is always on now that it's proved out; the setting that used to switch it off is gone. Kept as
+-- a plain switch so it can be made optional again without digging the gate back out of the fold loop.
+local SETTLE = true
+
 local FOLD_INTERVAL = { 2, 0.5 }
 local FOLDS = { 12, 128 }
 local AGE = 30
@@ -87,7 +91,7 @@ end
 
 function ENT:Settling(now)
 	local hurt = EvilFungus.Setting("hurtilizer")
-	if hurt <= 0 and EvilFungus.Setting("settle") <= 0 then return end
+	if hurt <= 0 and not SETTLE then return end
 	if now < (self.NextFold or 0) then return end
 	self.NextFold = now + Lerp(hurt, FOLD_INTERVAL[1], FOLD_INTERVAL[2])
 	local age, most = AGE * (1 - hurt), math.Round(Lerp(hurt, FOLDS[1], FOLDS[2]))
