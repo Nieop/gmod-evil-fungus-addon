@@ -921,7 +921,8 @@ local function DrawCell(cell, z, dense)
 	local near = z - cell.R
 	if near > zVis[LEVELS] then return end
 	if near > zVis[FAR_LEVEL - 1] then
-		if cell.farStale or not cell.far or not cell.farDense then LazyFar(cell) end
+		-- BuildMesh returns false for an empty cell, so this is nil, not falsy, or the call repeats every frame.
+		if cell.farStale or cell.far == nil or cell.farDense == nil then LazyFar(cell) end
 		local far
 		if dense then far = cell.farDense else far = cell.far end
 		if dense then Blit(far, "farDense") else Blit(far, "far") end
